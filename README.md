@@ -61,6 +61,22 @@
 3. **로봇은 반복 검수를 하고, 사람은 판단한다.** 병원 약국의 "로봇 조제 → 약사 최종 확인"처럼 사람의 감독과 추적성을 유지하는 하이브리드 구조입니다. (Mukherjee et al., 2026)
 4. **직원을 반복·감염 위험 작업에서 덜어 준다.** 사람의 일자리를 대체하는 것이 목적이 아닙니다. 반복 손작업과 튜브 직접 접촉을 줄이는 것이 목적입니다.
 
+### 2-1. 협업 설계 원칙과 근거
+| 설계 원칙 | 근거 |
+|---|---|
+| **반복 검사는 로봇, 최종 판단은 사람.** 기능별로 자동화 수준을 다르게 둡니다. 정보 수집·분석과 정상 튜브 분류는 자동이고, 이상 튜브의 최종 결정은 사람이 합니다. | 자동화를 정보 획득·분석·결정·실행 4단계로 나누고, 단계마다 자동화 수준을 따로 정하는 모델 (Parasuraman et al., 2000) |
+| **플래그가 붙은 것만 사람이 검토한다.** | 대학병원 검사실은 이미 "정상 결과는 자동 통과, 플래그가 붙은 결과만 사람이 검토"하는 자동검증 방식으로 운영되며, 자동검증률이 40%에서 99.5%로 올랐습니다. (Krasowski et al., 2014) |
+| **판정 근거를 함께 보여 주고 책임은 사람에게 둔다.** 측정값과 사진을 같이 제시합니다. | 의료 의사결정 지원에서 시스템 조언이 틀렸을 때 잘못된 결정 위험이 26% 증가했습니다(자동화 편향). 사용자의 결정 책임을 높이면 이 편향이 완화됩니다. (Goddard et al., 2012) |
+| **사람이 있으면 전부 멈추지 않고 피해 간다.** | 사람의 작업 영역을 피해 움직이는 로봇은 로봇 대기시간이 17.3% 줄고, 이격거리가 15.1% 늘었으며, 사람이 더 안전하다고 느꼈습니다. (Lasota & Shah, 2015) 작업공간을 동적으로 나눠 공유하면 로봇 대기시간이 57~64% 줄었습니다. (Hietanen et al., 2020) |
+| **카메라 손 감지는 안전 기능이 아니라 보조 기능이다.** | 비전 기반 안전 시스템은 저렴하고 유연하지만 아직 안전 인증과 표준화가 부족합니다. (Halme et al., 2018) 안전은 협동로봇 자체의 힘·속도 제한 기능으로 확보합니다. |
+
+> 위 생산성 수치는 조립 작업 실험 결과이므로, 검체 처리에 그대로 적용된다고 단정하지 않습니다. 시연에서 로봇의 정지 횟수와 대기시간을 측정해 직접 확인할 계획입니다.
+
+**다음 단계 (설계 확정, 구현 예정)**
+- 반려함을 사람 바로 앞의 **"확인 대기 칸"**으로 바꿉니다. 최종 반려 여부는 사람이 [재채혈 요청 / 재라벨 후 재투입 / 정상 처리] 버튼으로 결정합니다.
+- 손이 감지되면 로봇 전체를 멈추던 방식을 **손이 있는 칸만 피하는 방식**으로 바꿉니다.
+- **응급 전달 칸**을 추가합니다. 응급 정상 검체는 알림과 함께 사람에게 바로 넘깁니다.
+
 ---
 
 ## 3. 시스템이 하는 일
@@ -210,3 +226,11 @@ flowchart LR
 
 **작업자 안전**
 - Hand washing weak link in preventing microbial contamination in labs. *Clin Chem* 2020 (ADLM CLN 요약).
+
+**인간-로봇 협업 설계**
+- Parasuraman R, Sheridan TB, Wickens CD. A model for types and levels of human interaction with automation. *IEEE Trans Syst Man Cybern A* 2000;30(3):286-297. https://doi.org/10.1109/3468.844354
+- Krasowski MD et al. Autoverification in a core clinical chemistry laboratory at an academic medical center. *J Pathol Inform* 2014;5:13. https://doi.org/10.4103/2153-3539.129450
+- Goddard K, Roudsari A, Wyatt JC. Automation bias: a systematic review of frequency, effect mediators, and mitigators. *JAMIA* 2012;19(1):121-127. https://doi.org/10.1136/amiajnl-2011-000089
+- Lasota PA, Shah JA. Analyzing the effects of human-aware motion planning on close-proximity human-robot collaboration. *Hum Factors* 2015;57(1):21-33. https://doi.org/10.1177/0018720814565188
+- Hietanen A et al. AR-based interaction for safe human-robot collaborative manufacturing. *Robot Comput Integr Manuf* 2020;63:101891. https://arxiv.org/abs/1909.02933
+- Halme RJ et al. Review of vision-based safety systems for human-robot collaboration. *Procedia CIRP* 2018;72:111-116.
