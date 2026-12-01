@@ -1,0 +1,139 @@
+"""설정과 티칭 좌표를 JSON 파일로 저장/불러오기.
+
+현장에서는 코드를 고치지 않고 UI(티칭·비전 보정 탭)에서 값을 바꾸면
+config.json / points.json에 저장됩니다.
+"""
+
+import copy
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+CONFIG_FILE = ROOT / "config.json"
+POINTS_FILE = ROOT / "points.json"
+
+TUBE_TYPES = ["EDTA", "SST", "CIT"]          # 분류 거치대 줄 순서
+TUBE_NAME = {"EDTA": "EDTA(보라)", "SST": "SST(노랑)", "CIT": "Citrate(하늘)"}
+
+DEFAULTS = {
+    "socket_port": 20000,          # 로봇(DRL)이 접속하는 PC 포트
+    "modbus_port": 502,
+    "speech": True,                # 음성 안내 (윈도우 기본 음성)
+
+    # 카메라: 숫자는 웹캠 번호, 문자열은 이미지 파일 경로(로봇 없이 테스트할 때)
+    "camera_reception": 0,         # 접수대 정면 카메라 (칸 점유, 라벨 미리 읽기, 손 감지)
+    "camera_booth": 1,             # 검수 부스 카메라 (캡 색, 라벨, 채혈량)
+    "frame_width": 1280,
+    "frame_height": 720,
+
+    # 로봇 속도
+    "vel": 40, "acc": 40,
+    "approach_vel": 20, "approach_acc": 20,
+
+    # 접수대 / 분류 거치대
+    "in_slots": 4,
+    "out_cols": 4,                 # 분류 거치대 한 줄(튜브 종류 하나)의 칸 수
+    "lift_mm": 90,                 # 튜브를 거치대에서 뽑아 올리는 높이
+    "insert_mm": 30,               # 분류 거치대에 꽂기 전 위에서 멈추는 높이
+
+    # 캡 체결 검사 (순응제어)
+    "cap_check": True,
+    "probe_start_mm": 40,          # 잡는 위치보다 이만큼 위에서 탐색 시작
+    "probe_depth_mm": 45,          # 최대 탐색 깊이
+    "cap_ref_z": None,             # 정상 튜브 캡 윗면 Z (티칭 탭에서 측정)
+    "cap_tol_mm": 5,               # 기준보다 이만큼 낮으면 캡 없음/덜 닫힘
+
+    # 채혈량 검사 (Citrate만)
+    "fill_check": True,
+    "fill_min_pct": 90,
+
+    # 검수 부스 ROI [x, y, w, h] (비전 보정 탭에서 조정)
+    "roi_cap": [560, 120, 160, 90],
+    "roi_label": [480, 230, 320, 330],
+    "roi_liquid": [610, 230, 60, 380],
+    "liquid_full_row": None,       # 가득 찬 튜브의 액면 위치 (ROI 안 y)
+    "booth_frames": 5,             # 판정에 쓰는 프레임 수 (다수결)
+
+    # 캡 색 HSV 범위 (OpenCV: H 0~179)
+    "hsv": {
+        "EDTA": [[125, 60, 50], [165, 255, 255]],
+        "SST": [[18, 80, 80], [35, 255, 255]],
+        "CIT": [[85, 50, 80], [110, 255, 255]],
+    },
+    "cap_min_ratio": 0.15,         # ROI 중 해당 색 비율이 이 이상이어야 인정
+    "liquid_hsv": [[[0, 90, 40], [10, 255, 255]], [[165, 90, 40], [179, 255, 255]]],
+
+    # 접수대 카메라: 거치대 전체 영역 [x, y, w, h] → 칸 수만큼 가로로 등분
+    "roi_rack": [120, 180, 1040, 440],
+    "slot_diff_thr": 18,           # 빈 접수대 기준 영상과의 평균 밝기 차
+    "hand_check": True,
+    "hand_clear_sec": 1.0,         # 손이 사라진 뒤 이 시간 지나야 로봇 출발
+}
+
+# 현장에서 티칭할 위치 (UI 티칭 탭 순서)
+POINTS = [
+    ("HOME", "대기 위치"),
+    ("IN_1", "접수대 1번 칸 (잡는 높이)"),
+    ("IN_LAST", "접수대 마지막 칸 (잡는 높이)"),
+    ("BOOTH", "검수 부스 (카메라 앞)"),
+    ("OUT_FIRST", "분류 거치대 EDTA 줄 첫 칸 (꽂힌 높이)"),
+    ("OUT_ROW_END", "분류 거치대 EDTA 줄 마지막 칸"),
+    ("OUT_COL_END", "분류 거치대 CIT 줄 첫 칸"),
+    ("REJECT", "반려함 위 (놓는 높이)"),
+]
+
+
+def _load(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def load_config():
+    cfg = copy.deepcopy(DEFAULTS)
+    cfg.update(_load(CONFIG_FILE, {}))
+    return cfg
+
+
+def save_config(cfg):
+    CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_points():
+    """{"HOME": {"x": [6], "j": [6]}, ...}"""
+    return _load(POINTS_FILE, {})
+
+
+def save_points(points):
+    POINTS_FILE.write_text(json.dumps(points, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def lerp(a, b, t):
+    return [p + (q - p) * t for p, q in zip(a, b)]
+
+
+def slot_pose(points, cfg, index):
+    """접수대 index번(0부터) 칸의 잡는 자세: 첫 칸과 마지막 칸 사이를 등분."""
+    n = cfg["in_slots"]
+    t = index / (n - 1) if n > 1 else 0
+    return lerp(points["IN_1"]["x"], points["IN_LAST"]["x"], t)
+
+
+def out_pose(points, cfg, tube_type, col):
+    """분류 거치대 (튜브 종류 줄, col번 칸) 자세: 세 모서리로 격자 계산."""
+    row = TUBE_TYPES.index(tube_type)
+    rows, cols = len(TUBE_TYPES), cfg["out_cols"]
+    origin = points["OUT_FIRST"]["x"]
+    row_end = points["OUT_ROW_END"]["x"]
+    col_end = points["OUT_COL_END"]["x"]
+    pose = list(origin)
+    for axis in range(3):  # 위치(x, y, z)만 격자 보간, 자세(rx, ry, rz)는 첫 칸과 동일
+        step_col = (row_end[axis] - origin[axis]) / (cols - 1) if cols > 1 else 0
+        step_row = (col_end[axis] - origin[axis]) / (rows - 1) if rows > 1 else 0
+        pose[axis] = origin[axis] + step_col * col + step_row * row
+    return pose
+
+
+def offset(pose, dz):
+    return [pose[0], pose[1], pose[2] + dz, *pose[3:]]

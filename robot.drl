@@ -1,0 +1,193 @@
+# ==========================================
+# 검체 접수 자동 검수 스테이션 - 로봇 프로그램
+#
+# ★ 현장에서 고칠 곳은 PC_IP 한 줄뿐입니다 ★
+#   (UI의 '현장 셋업' 화면 맨 위에 노트북 IP가 크게 표시됩니다)
+#
+# 좌표는 이 파일에 없습니다. PC가 명령마다 좌표를 보냅니다.
+#   PC → 로봇                         로봇 → PC
+#   MOVEJ,vel,acc,j1..j6              OK
+#   MOVEL,vel,acc,x,y,z,rx,ry,rz      OK
+#   GRIP / RELEASE                    OK
+#   PROBE,depth                       PROBE,z  또는  PROBE,NONE,z
+#   POS                               POS,x,y,z,rx,ry,rz,j1..j6
+#   JOG,dx,dy,dz                      OK  또는  ERR,JOG
+#   end                               (종료)
+# ==========================================
+
+PC_IP = "192.168.137.52"
+PORT = 20000
+
+
+# ==========================================
+# 1. Socket
+# ==========================================
+
+sock = client_socket_open(PC_IP, PORT)
+
+
+def send_msg(msg):
+    client_socket_write(sock, (msg + "\n").encode("utf-8"))
+
+
+recv_buffer = ""
+
+def receive_cmd():
+    global recv_buffer
+
+    while True:
+
+        if "\n" in recv_buffer:
+            cmd, recv_buffer = recv_buffer.split("\n", 1)
+            return cmd.strip()
+
+        size, data = client_socket_read(sock, 1024, -1)
+
+        if size <= 0:
+            return ""
+
+        recv_buffer += data.decode("utf-8")
+
+
+def to_floats(parts):
+    values = []
+    for p in parts:
+        values.append(float(p))
+    return values
+
+
+def r2(v):
+    return str(round(v, 2))
+
+
+# ==========================================
+# 2. Gripper (기존 퀴즈와 동일)
+# ==========================================
+
+def grip1():
+    set_tool_digital_output(-1)
+    set_tool_digital_output(-2)
+    wait(1)
+    set_tool_digital_output(1)
+    wait(0.5)
+
+def ungrip1():
+    set_tool_digital_output(-1)
+    set_tool_digital_output(-2)
+    wait(1)
+    set_tool_digital_output(2)
+    wait(0.5)
+
+
+# ==========================================
+# 3. 캡 높이 측정 (QUIZ2·4 순응제어 방식)
+#    현재 위치에서 아래로 힘을 주며 내려가다 접촉하면 Z 회신
+# ==========================================
+
+def probe(depth):
+    start, sol = get_current_posx()
+
+    stx = [200, 200, 0, 400, 400, 400]
+    task_compliance_ctrl(stx)
+
+    fd = [0, 0, -20, 0, 0, 0]
+    v1 = [0, 0, 1, 0, 0, 0]
+    set_desired_force(fd, v1)
+
+    hit = None
+
+    while True:
+        a1 = check_force_condition(2, min=10)
+        cur, sol = get_current_posx()
+        wait(0.1)
+
+        if a1 == 1:
+            hit, sol = get_current_posx()
+            break
+
+        # 최대 깊이까지 내려가도 닿지 않음 (캡 없음)
+        if cur[2] < start[2] - depth:
+            break
+
+    release_force()
+    release_compliance_ctrl()
+
+    if hit == None:
+        cur, sol = get_current_posx()
+        send_msg("PROBE,NONE," + r2(cur[2]))
+    else:
+        send_msg("PROBE," + r2(hit[2]))
+
+
+# ==========================================
+# 4. 미세 이동 (티칭용, 베이스 좌표 상대 이동)
+# ==========================================
+
+JOG_MAX = 50
+
+def jog(dx, dy, dz):
+    if abs(dx) > JOG_MAX or abs(dy) > JOG_MAX or abs(dz) > JOG_MAX:
+        send_msg("ERR,JOG")
+        return
+    movel([dx, dy, dz, 0, 0, 0], 20, 20, ref=DR_BASE, mod=DR_MV_MOD_REL)
+    send_msg("OK")
+
+
+# ==========================================
+# 5. 명령 처리
+# ==========================================
+
+send_msg("READY")
+
+while True:
+
+    cmd = receive_cmd()
+
+    if cmd == "" or cmd == "end":
+        break
+
+    parts = cmd.split(",")
+    name = parts[0]
+
+    if name == "MOVEJ":
+        v = to_floats(parts[1:])
+        movej(posj(v[2], v[3], v[4], v[5], v[6], v[7]), v[0], v[1])
+        send_msg("OK")
+
+    elif name == "MOVEL":
+        v = to_floats(parts[1:])
+        movel(posx(v[2], v[3], v[4], v[5], v[6], v[7]), v[0], v[1])
+        send_msg("OK")
+
+    elif name == "GRIP":
+        grip1()
+        send_msg("OK")
+
+    elif name == "RELEASE":
+        ungrip1()
+        send_msg("OK")
+
+    elif name == "PROBE":
+        probe(float(parts[1]))
+
+    elif name == "POS":
+        x, sol = get_current_posx()
+        j = get_current_posj()
+        send_msg(
+            "POS,"
+            + r2(x[0]) + "," + r2(x[1]) + "," + r2(x[2]) + ","
+            + r2(x[3]) + "," + r2(x[4]) + "," + r2(x[5]) + ","
+            + r2(j[0]) + "," + r2(j[1]) + "," + r2(j[2]) + ","
+            + r2(j[3]) + "," + r2(j[4]) + "," + r2(j[5])
+        )
+
+    elif name == "JOG":
+        v = to_floats(parts[1:])
+        jog(v[0], v[1], v[2])
+
+    else:
+        tp_log("Unknown command: " + cmd)
+        send_msg("ERR,UNKNOWN")
+
+
+client_socket_close(sock)

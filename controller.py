@@ -1,0 +1,498 @@
+"""카메라 작업 스레드 + 자동 운전(스케줄링·로봇 시퀀스·기록)."""
+
+import csv
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtGui import QImage
+
+import lis
+import vision
+from config import POINTS, ROOT, TUBE_TYPES, load_config, load_points, offset, out_pose, save_config, save_points, slot_pose
+from rules import REASON_CODE, judge, next_slot
+from robot_link import RobotError
+
+HISTORY_FILE = ROOT / "history.csv"
+HISTORY_FIELDS = ["time", "order_id", "patient", "ward", "test", "need", "cap_type", "cap_z",
+                  "fill_pct", "result", "reason", "detail", "stat", "tat_sec"]
+STEPS = ["대기", "캡 검사", "집기", "검수", "분류"]
+RESULT_CODE = {"EDTA": 1, "SST": 2, "CIT": 3, "REJECT": 4}
+
+
+def to_qimage(img):
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    h, w = rgb.shape[:2]
+    return QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+
+
+def speak(text):
+    """윈도우 기본 음성으로 안내 (인터넷 불필요). 실패해도 무시."""
+    if not sys.platform.startswith("win"):
+        return
+    script = ("Add-Type -AssemblyName System.Speech; "
+              f"(New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{text}')")
+    try:
+        subprocess.Popen(["powershell", "-NoProfile", "-Command", script],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError:
+        pass
+
+
+class Station:
+    """스레드끼리 공유하는 상태."""
+
+    def __init__(self):
+        self.cfg = load_config()
+        self.points = load_points()
+        self.lock = threading.Lock()
+        self.frames = {}                 # "reception"/"booth" → 최신 원본 프레임
+        self.booth = {}                  # 최신 부스 분석 결과
+        self.empty_ref = None            # 빈 접수대 기준 영상
+        ref_file = ROOT / "empty_rack.png"
+        if ref_file.exists():
+            self.empty_ref = vision.imread(ref_file)
+        self.slots = [self._blank_slot() for _ in range(self.cfg["in_slots"])]
+        self.hands = 0
+        self.last_hand = 0.0
+
+    @staticmethod
+    def _blank_slot():
+        return {"occupied": False, "code": None, "stat": False, "since": None, "busy": False, "done": False}
+
+    @property
+    def hold(self):
+        return bool(self.cfg["hand_check"]) and (
+            self.hands > 0 or time.time() - self.last_hand < self.cfg["hand_clear_sec"])
+
+    def missing_points(self):
+        return [label for name, label in POINTS if name not in self.points]
+
+
+# ── 카메라 ────────────────────────────────────────────
+
+class CameraWorker(QThread):
+    frame = pyqtSignal(str, QImage)
+    error = pyqtSignal(str, str)
+
+    def __init__(self, station, role):
+        super().__init__()
+        self.station, self.role = station, role
+        self.running = True
+        self.counts = [0] * station.cfg["in_slots"]   # 점유 상태 디바운스
+        self.hand_detector = None
+        self.init_error = None
+        if role == "reception":
+            try:
+                self.hand_detector = vision.HandDetector()
+            except Exception as error:
+                self.init_error = f"손 인식 비활성: {error}"
+
+    def _open(self):
+        source = self.station.cfg[f"camera_{self.role}"]
+        if isinstance(source, str) and not source.isdigit():
+            return None, source                       # 이미지 파일(테스트용)
+        backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
+        cap = cv2.VideoCapture(int(source), backend)
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.station.cfg["frame_width"])
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.station.cfg["frame_height"])
+        return cap, None
+
+    def run(self):
+        if self.init_error:
+            self.error.emit(self.role, self.init_error)
+        cap, path = self._open()
+        tick = 0
+        while self.running:
+            if path:
+                img = vision.imread(path)
+                time.sleep(0.1)
+            else:
+                ok, img = cap.read() if cap and cap.isOpened() else (False, None)
+                if not ok:
+                    img = None
+            if img is None:
+                self.error.emit(self.role, "카메라 영상을 읽을 수 없습니다")
+                time.sleep(2)
+                if cap:
+                    cap.release()
+                cap, path = self._open()
+                continue
+            tick += 1
+            with self.station.lock:
+                self.station.frames[self.role] = img
+            shown = self._booth(img) if self.role == "booth" else self._reception(img, tick)
+            self.frame.emit(self.role, to_qimage(shown))
+        if cap:
+            cap.release()
+
+    def _booth(self, img):
+        cfg = self.station.cfg
+        result = vision.analyze_booth(img, cfg)
+        result["ts"] = time.time()
+        with self.station.lock:
+            self.station.booth = result
+        return vision.draw_booth(img, cfg, result)
+
+    def _reception(self, img, tick):
+        st, cfg = self.station, self.station.cfg
+        occupied = vision.occupancy(img, st.empty_ref, cfg)
+        hands = self.hand_detector.detect(img) if (self.hand_detector and cfg["hand_check"]) else []
+        rects = vision.slot_rects(cfg)
+        orders = None
+        with st.lock:
+            st.hands = len(hands)
+            if hands:
+                st.last_hand = time.time()
+            for i, slot in enumerate(st.slots):
+                # 5프레임 연속으로 같은 상태여야 바뀜 (깜빡임 방지)
+                self.counts[i] = self.counts[i] + 1 if occupied[i] != slot["occupied"] else 0
+                if self.counts[i] >= 5:
+                    self.counts[i] = 0
+                    st.slots[i] = Station._blank_slot()
+                    if occupied[i]:
+                        st.slots[i].update(occupied=True, since=time.time())
+                slot = st.slots[i]
+                # 라벨 미리 읽기는 프레임마다 한 칸씩 번갈아 (손 감지가 느려지지 않게)
+                if slot["occupied"] and not slot["code"] and tick % len(st.slots) == i and not hands:
+                    code = vision.read_code(vision.crop(img, rects[i]))
+                    if code:
+                        orders = orders or lis.load_orders()
+                        slot["code"] = code
+                        slot["stat"] = orders.get(code, {}).get("stat") == "1"
+            slots = [dict(s) for s in st.slots]
+            hold = st.hold
+        return vision.draw_reception(img, cfg, slots, hands, hold)
+
+
+# ── 자동 운전 ─────────────────────────────────────────
+
+class Controller(QThread):
+    log = pyqtSignal(str, str)          # (메시지, 종류: info/ok/warn/error)
+    step = pyqtSignal(int)              # STEPS 인덱스
+    result = pyqtSignal(dict)           # 판정 1건
+    stats = pyqtSignal(dict)
+    state = pyqtSignal(str)             # 대기 / 운전 중 / 손 감지 정지 / 정지 / 오류
+    alert = pyqtSignal(str)
+
+    def __init__(self, station, link, modbus):
+        super().__init__()
+        self.station, self.link, self.modbus = station, link, modbus
+        self.alive = True
+        self.auto = False
+        self.jobs = queue.Queue()
+        self.rack = {t: 0 for t in TUBE_TYPES}
+        self.counts = Counter()
+        self.reasons = Counter()
+        self.tats = []
+        self._load_today()
+
+    # ── UI에서 호출 ──
+    def submit(self, label, func):
+        """수동 동작(티칭 테스트 등)을 작업 스레드에서 실행"""
+        self.jobs.put((label, func))
+
+    def start_auto(self):
+        missing = self.station.missing_points()
+        if missing:
+            self.alert.emit("티칭되지 않은 위치가 있습니다: " + ", ".join(missing))
+            return False
+        if not self.link.connected:
+            self.alert.emit("로봇이 연결되어 있지 않습니다")
+            return False
+        self.auto = True
+        self.state.emit("운전 중")
+        self.log.emit("자동 운전 시작", "ok")
+        return True
+
+    def stop_auto(self):
+        self.auto = False
+        self.state.emit("정지")
+        self.log.emit("자동 운전 정지 (진행 중인 튜브는 끝까지 처리)", "warn")
+
+    def clear_rack(self):
+        self.rack = {t: 0 for t in TUBE_TYPES}
+        self._emit_stats()
+
+    # ── 스레드 루프 ──
+    def run(self):
+        last_state = None
+        self._emit_stats()
+        while self.alive:
+            try:
+                label, func = self.jobs.get(timeout=0.2)
+            except queue.Empty:
+                label = None
+            if label:
+                try:
+                    self.log.emit(f"{label} 시작", "info")
+                    func()
+                    self.log.emit(f"{label} 완료", "ok")
+                except (RobotError, KeyError, ValueError) as error:
+                    self.log.emit(f"{label} 실패: {error}", "error")
+                continue
+            if not self.auto:
+                continue
+            st = self.station
+            with st.lock:
+                hold = st.hold
+                waiting = {i: s for i, s in enumerate(st.slots) if s["occupied"] and not s["done"] and not s["busy"]}
+            now_state = "손 감지 정지" if hold else "운전 중"
+            if now_state != last_state:
+                self.state.emit(now_state)
+                if hold:
+                    self.log.emit("접수대에 손 감지 → 로봇 대기", "warn")
+                last_state = now_state
+            self.modbus.write(queue=len(waiting), robot_state=2 if hold else 0)
+            if hold or not waiting:
+                continue
+            full = [t for t, n in self.rack.items() if n >= st.cfg["out_cols"]]
+            if full:
+                self.auto = False
+                self.state.emit("정지")
+                self.alert.emit(f"{', '.join(full)} 분류 거치대가 가득 찼습니다. 비운 뒤 '거치대 비움'을 누르세요")
+                speak("분류 거치대가 가득 찼습니다")
+                continue
+            slot = next_slot(waiting)
+            try:
+                self.modbus.write(robot_state=1)
+                self.cycle(slot)
+                self.modbus.write(robot_state=0)
+            except RobotError as error:
+                self.auto = False
+                with st.lock:
+                    st.slots[slot]["busy"] = False
+                self.modbus.write(robot_state=3)
+                self.state.emit("오류")
+                self.step.emit(0)
+                self.alert.emit(f"로봇 오류로 정지했습니다: {error}")
+                self.log.emit(f"로봇 오류: {error}", "error")
+            last_state = None
+
+    # ── 튜브 1개 처리 ──
+    def cycle(self, i):
+        st, cfg, P = self.station, self.station.cfg, self.station.points
+        with st.lock:
+            st.slots[i]["busy"] = True
+            info = dict(st.slots[i])
+        tag = f"{i + 1}번 칸" + (" [응급]" if info["stat"] else "")
+        self.log.emit(f"{tag} 처리 시작" + (" — 응급 우선" if info["stat"] else ""), "warn" if info["stat"] else "info")
+        if info["stat"]:
+            speak("응급 검체, 우선 처리합니다")
+
+        grip_pose = slot_pose(P, cfg, i)
+        above = offset(grip_pose, cfg["lift_mm"])
+        v, a, av, aa = cfg["vel"], cfg["acc"], cfg["approach_vel"], cfg["approach_acc"]
+
+        self.step.emit(1)
+        self.link.movej(P["HOME"]["j"], v, a)
+        self.link.movel(above, v, a)
+        cap_z = None
+        if cfg["cap_check"] and cfg.get("cap_ref_z") is not None:
+            cap_z = self.measure_cap(grip_pose)
+            self.log.emit(f"캡 높이 {cap_z:.1f}mm" if cap_z is not None else "캡에 닿지 않음", "info")
+
+        self.step.emit(2)
+        self.link.movel(grip_pose, av, aa)
+        self.link.grip()
+        self.link.movel(above, v, a)
+        with st.lock:
+            st.slots[i].update(busy=False, done=True)
+
+        self.step.emit(3)
+        self.link.movej(P["BOOTH"]["j"], v, a)
+        obs = self.look()
+        obs["cap_z"] = cap_z
+        orders = lis.load_orders()
+        code = obs["code"] or info["code"]
+        obs["code"] = code
+        order = orders.get(code) if code else None
+        dest, reason, detail = judge(obs, order, cfg)
+
+        self.step.emit(4)
+        if dest == "REJECT":
+            target = P["REJECT"]["x"]
+            self.link.movel(offset(target, 60), v, a)
+            self.link.movel(target, av, aa)
+            self.link.release()
+            self.link.movel(offset(target, 60), v, a)
+        else:
+            col = self.rack[dest]
+            target = out_pose(P, cfg, dest, col)
+            self.link.movel(offset(target, cfg["lift_mm"]), v, a)
+            self.link.movel(offset(target, cfg["insert_mm"]), av, aa)
+            self.link.movel(target, av, aa)
+            self.link.release()
+            self.link.movel(offset(target, cfg["lift_mm"]), v, a)
+            self.rack[dest] += 1
+        self.link.movej(P["HOME"]["j"], v, a)
+        self.step.emit(0)
+
+        self.record(info, order, obs, dest, reason, detail)
+
+    def measure_cap(self, grip_pose):
+        cfg = self.station.cfg
+        self.link.grip()                                   # 닫은 손가락 끝으로 캡 윗면을 누름
+        self.link.movel(offset(grip_pose, cfg["probe_start_mm"]), cfg["approach_vel"], cfg["approach_acc"])
+        z = self.link.probe(cfg["probe_depth_mm"])
+        self.link.movel(offset(grip_pose, cfg["lift_mm"]), cfg["vel"], cfg["acc"])
+        self.link.release()
+        return z
+
+    def look(self):
+        """부스에서 흔들림이 멈춘 뒤 찍힌 새 프레임만 모아 다수결 (이전 튜브 영상 사용 방지)"""
+        time.sleep(0.6)
+        since, deadline = time.time(), time.time() + 5
+        results, seen = [], set()
+        while len(results) < self.station.cfg["booth_frames"] and time.time() < deadline:
+            time.sleep(0.05)
+            with self.station.lock:
+                r = dict(self.station.booth)
+            if r.get("ts", 0) > since and r["ts"] not in seen:
+                seen.add(r["ts"])
+                results.append(r)
+        if not results:
+            self.log.emit("부스 카메라 새 영상 없음 → 판독 불가로 처리", "error")
+        return vision.vote(results)
+
+    # ── 기록 ──
+    def record(self, info, order, obs, dest, reason, detail):
+        now = datetime.now()
+        tat = time.time() - info["since"] if info["since"] else 0
+        stat = info["stat"] or (order or {}).get("stat") == "1"
+        row = {
+            "time": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "order_id": obs.get("code") or "-",
+            "patient": (order or {}).get("patient", "-"),
+            "ward": (order or {}).get("ward", "-"),
+            "test": (order or {}).get("test", "-"),
+            "need": lis.required_tube(order) if order else "-",
+            "cap_type": obs.get("cap_type") or "-",
+            "cap_z": f"{obs['cap_z']:.1f}" if obs.get("cap_z") is not None else "-",
+            "fill_pct": f"{obs['fill_pct']:.0f}" if obs.get("fill_pct") is not None else "-",
+            "result": dest, "reason": reason or "", "detail": detail,
+            "stat": "1" if stat else "0", "tat_sec": f"{tat:.0f}",
+        }
+        new = not HISTORY_FILE.exists()
+        with HISTORY_FILE.open("a", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=HISTORY_FIELDS)
+            if new:
+                writer.writeheader()
+            writer.writerow(row)
+        if order:
+            lis.set_status(order["order_id"], "접수 완료" if dest != "REJECT" else f"반려: {reason}")
+
+        self._count(row)
+        self.modbus.write(
+            total=self.counts["total"], edta=self.counts["EDTA"], sst=self.counts["SST"],
+            cit=self.counts["CIT"], reject=self.counts["REJECT"], stat=self.counts["stat"],
+            last_result=RESULT_CODE[dest], last_reason=REASON_CODE.get(reason, 0),
+            cap_z=(obs["cap_z"] * 10) if obs.get("cap_z") is not None else 0,
+            fill=(obs["fill_pct"] * 10) if obs.get("fill_pct") is not None else 0)
+        if dest == "REJECT":
+            self.log.emit(f"반려 — {reason}: {detail}", "error")
+            speak(f"{reason.split('/')[0]}, 반려합니다")
+        else:
+            self.log.emit(f"검수 통과 → {dest} 거치대", "ok")
+            speak("검수 통과")
+        self.result.emit(row)
+        self._emit_stats()
+
+    def _count(self, row):
+        self.counts["total"] += 1
+        self.counts[row["result"]] += 1
+        if row["stat"] == "1":
+            self.counts["stat"] += 1
+        if row["reason"]:
+            self.reasons[row["reason"]] += 1
+        if row["tat_sec"].isdigit():
+            self.tats.append(int(row["tat_sec"]))
+
+    def _load_today(self):
+        if not HISTORY_FILE.exists():
+            return
+        today = datetime.now().strftime("%Y-%m-%d")
+        with HISTORY_FILE.open(encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                if row["time"].startswith(today):
+                    self._count(row)
+
+    def _emit_stats(self):
+        self.stats.emit({
+            "total": self.counts["total"], "pass": self.counts["total"] - self.counts["REJECT"],
+            "reject": self.counts["REJECT"], "stat": self.counts["stat"],
+            "by_type": {t: self.counts[t] for t in TUBE_TYPES},
+            "reasons": dict(self.reasons), "rack": dict(self.rack), "rack_cols": self.station.cfg["out_cols"],
+            "tat": (sum(self.tats) / len(self.tats)) if self.tats else None,
+        })
+
+    # ── 티칭·테스트용 동작 (submit으로 실행) ──
+    def save_point(self, name):
+        pos = self.link.position()
+        self.station.points[name] = pos
+        save_points(self.station.points)
+        self.log.emit(f"{name} 저장: x={pos['x'][0]:.1f}, y={pos['x'][1]:.1f}, z={pos['x'][2]:.1f}", "ok")
+
+    def go_point(self, pose, lift=True):
+        cfg = self.station.cfg
+        if lift:
+            self.link.movel(offset(pose, cfg["lift_mm"]), cfg["vel"], cfg["acc"])
+        self.link.movel(pose, cfg["approach_vel"], cfg["approach_acc"])
+
+    def go_home(self):
+        self.link.movej(self.station.points["HOME"]["j"], self.station.cfg["vel"], self.station.cfg["acc"])
+
+    def go_booth(self):
+        self.link.movej(self.station.points["BOOTH"]["j"], self.station.cfg["vel"], self.station.cfg["acc"])
+
+    def lift_up(self):
+        self.link.jog(0, 0, 50)
+
+    def test_slot(self, i):
+        self.go_point(slot_pose(self.station.points, self.station.cfg, i))
+
+    def test_out(self, tube_type, col):
+        self.go_point(out_pose(self.station.points, self.station.cfg, tube_type, col))
+
+    def test_reject(self):
+        self.go_point(self.station.points["REJECT"]["x"])
+
+    def test_pick_show(self, i):
+        """i번 칸 튜브를 집어 부스에서 판정만 하고 다시 제자리에 꽂기 (분류하지 않음)"""
+        cfg, P = self.station.cfg, self.station.points
+        grip_pose = slot_pose(P, cfg, i)
+        above = offset(grip_pose, cfg["lift_mm"])
+        self.link.movel(above, cfg["vel"], cfg["acc"])
+        self.link.movel(grip_pose, cfg["approach_vel"], cfg["approach_acc"])
+        self.link.grip()
+        self.link.movel(above, cfg["vel"], cfg["acc"])
+        self.go_booth()
+        obs = self.look()
+        order = lis.load_orders().get(obs["code"]) if obs["code"] else None
+        obs["cap_z"] = None
+        dest, reason, detail = judge(obs, order, dict(cfg, cap_check=False))
+        self.log.emit(f"테스트 판정: 라벨 {obs['code']}, 캡 {obs['cap_type']}, 채혈량 {obs['fill_pct']} → {dest} {detail}", "info")
+        self.link.movel(above, cfg["vel"], cfg["acc"])
+        self.link.movel(grip_pose, cfg["approach_vel"], cfg["approach_acc"])
+        self.link.release()
+        self.link.movel(above, cfg["vel"], cfg["acc"])
+
+    def calibrate_cap(self):
+        """접수대 1번 칸의 정상 튜브로 캡 기준 높이 측정"""
+        cfg = self.station.cfg
+        grip_pose = slot_pose(self.station.points, cfg, 0)
+        self.link.movel(offset(grip_pose, cfg["lift_mm"]), cfg["vel"], cfg["acc"])
+        z = self.measure_cap(grip_pose)
+        if z is None:
+            raise ValueError("캡에 닿지 않았습니다. probe_start/깊이를 확인하세요")
+        cfg["cap_ref_z"] = round(z, 2)
+        save_config(cfg)
+        self.log.emit(f"캡 기준 높이 저장: {z:.1f}mm", "ok")

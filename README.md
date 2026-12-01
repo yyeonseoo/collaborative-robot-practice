@@ -1,0 +1,212 @@
+# PreLab QC — 검체 접수 자동 검수 협동로봇 스테이션
+
+> 대학병원 진단검사의학과의 **검체 접수 구간**에서, 사람 옆에서 모든 채혈 튜브를 같은 기준으로 1차 검수하는 협동로봇 셀입니다.
+> 빠르게 처리하는 로봇이 아닙니다. 검사실 직원이 놓치기 쉬운 **잘못된 튜브를 분석기에 들어가기 전에 걸러내는** 로봇입니다.
+
+![대시보드](screenshots/dashboard.png)
+
+▶ [시뮬레이션 영상 (37초)](screenshots/simulation.mp4)
+가짜 로봇과 합성 카메라로 튜브 7개를 처리하는 실제 UI 녹화입니다. 응급 우선 처리, 튜브 오선택, 캡 없음, 채혈량 부족, 라벨 없음 반려가 나옵니다.
+
+---
+
+## 1. 문제 정의
+
+### 1-1. 검사 결과가 늦는 이유는 대부분 분석기 *앞*에 있다
+- 서울아산병원 외래 화학검사의 평균 TAT는 43.6분입니다. 그중 **68%(29.7분)가 분석기에 들어가기 전 단계**에서 쓰였습니다. 60~90분씩 지연된 검체는 분석 전 단계가 13.5분 더 길었습니다. (Chung et al., 2009)
+  - TAT(Turnaround Time): 검사를 의뢰한 뒤 결과가 보고되기까지 걸리는 시간
+- 미국 대학병원 검사실에서는 **검체 접수에만 평균 1시간 가까이** 걸렸습니다. 새벽 채혈 시간대(오전 6~7시)에는 응급(STAT) 검체가 일반 검체와 섞여 처리 시간 차이가 21분까지 벌어졌습니다. (Meyer et al., 2012)
+- 삼성서울병원은 응급 검체의 **운반·접수 단계만 개선**했습니다. 그 결과 평균 TAT가 91분에서 32분으로 줄었고, 1시간 내 보고율이 74.7%에서 96.7%로 올랐습니다. (유화종 외, 2008)
+
+### 1-2. 오류도 분석기 *앞*에서 생긴다
+- 검사실 오류의 **46~68%가 분석 전 단계**(채혈, 라벨, 튜브 선택, 접수)에서 발생합니다. (Plebani, 2006)
+- 미국 검사실 147곳의 라벨 330만 건을 조사한 결과, 라벨 오류는 1,000건당 약 0.9건이었습니다. (Wagar et al., 2008) 환자 식별 오류 약 18건 중 1건은 실제 환자 위해로 이어졌습니다. (Valenstein et al., 2006)
+
+### 1-3. 잘못된 검체는 늦게 발견될수록 비싸다
+- 응급실에서 부적합(용혈) 검체가 나온 환자는 **평균 62분 더** 응급실에 머물렀습니다. (Phelan et al., 2020)
+- 응급실 체류시간은 평균 TAT보다 **TAT 이상치(유난히 늦은 검체)의 비율**과 더 강하게 연관됩니다(R² 0.75 vs 0.66). (Holland et al., 2005)
+- 따라서 목표는 평균 속도가 아닙니다. **응급 검체가 묻히는 것**과 **부적합 검체가 늦게 발견되는 것** 같은 이상치를 줄이는 것입니다.
+
+### 1-4. 대학병원은 자동화되어 있어도, 접수 구간에는 사람이 남는다
+- 국내 상급종합병원의 **77%(47곳 중 36곳)**가 검사 자동화 라인(TLA)을 운영합니다. 그러나 3차 병원은 튜브 종류와 채혈 관행이 다양해 **튜브 분류 자동화가 특히 어렵습니다.** 소아 튜브나 특수 취급 튜브는 자동화 장비에서 잘 처리되지 않습니다. (Nam & Park, 2025)
+- 세브란스병원은 TLA 도입 후 수작업 터치가 77.6% 줄었습니다. 하지만 분석 전 단계의 수작업은 21.0에서 8.0으로 **줄었을 뿐 남아 있습니다.** (Kim et al., 2022)
+- 자동화 검사실에서도 불규칙 검체, 예외 처리, 라인 구조 밖의 작업은 여전히 사람이 합니다. (Mukherjee et al., 2026) 고도로 자동화된 미국 대형 검사기관에서도 검체의 15~18%는 사람이 직접 관리했습니다. (ARUP, 2017)
+- 이 남은 작업은 **반복적이고 감염 위험이 있는 손작업**입니다. 스웨덴 Karolinska 병원은 같은 동작을 몇 시간씩 반복하던 직원의 손목·어깨 통증 때문에 협동로봇을 도입했습니다. 사람이 손으로 함께 다루는 작업은 검사실 오염 전파의 주요 지점으로 확인되었습니다. (Clin Chem, 2020)
+
+### ▶ 문제 정의
+> **대학병원 검사실은 분석은 자동화되었지만, 그 앞의 접수 구간은 여전히 사람의 눈과 손에 의존한다.**
+> 이 구간에서 생기는 세 가지가 결과 지연과 재채혈의 원인이 된다.
+> 1. 응급 검체가 일반 검체에 묻힌다.
+> 2. 라벨 누락, 튜브 오선택, 채혈량 부족이 늦게 발견된다.
+> 3. 직원의 반복 손작업 부담이 크다.
+
+---
+
+## 2. 왜 고속 로봇이 아니라 협동로봇인가
+
+**먼저 인정합니다: 협동로봇은 느립니다.** 협동로봇 분류기는 시간당 450개로, 전용 분류기(시간당 1,200개)보다 2.7배 느리고 숙련된 사람보다도 느립니다. (Komarov et al., 2026) 그래서 이 프로젝트는 처리량으로 경쟁하지 않습니다.
+
+| | 고속 분류기·TLA | 사람 | **협동로봇 (이 프로젝트)** |
+|---|---|---|---|
+| 처리 속도 | 매우 빠름 | 빠름 | 느림 |
+| 비용 | 분류기 1대 $209k~376k | 인건비 | **로봇 1대 약 $43k** (Komarov et al., 2026) |
+| 설치 | 넓은 공간, 펜스·전용 라인 | — | **펜스 없이 기존 작업대에** |
+| 예외·비정형 튜브 | 처리 못 함 → 사람에게 | 판단 가능 | 1차 검수 후 사람에게 넘김 |
+| 검수 일관성 | 높음 | 피로·시간대에 따라 흔들림 | **모든 튜브에 같은 기준** |
+| 기록 | 시스템 로그 | 수기·누락 가능 | **모든 판정을 자동 기록** |
+
+**협동로봇이어야 하는 이유**
+1. **사람과 같은 작업대를 쓴다.** 접수대는 직원이 계속 튜브를 올리는 공간입니다. 덴마크 Gentofte 병원은 검체가 들어오는 자리에 펜스를 세울 공간이 없어서 협동로봇을 골랐습니다. 그 로봇은 바코드를 읽고 캡 색으로 튜브를 분류하는데, 이 프로젝트와 거의 같은 작업입니다. (Universal Robots 사례)
+2. **TLA를 대체하지 않고, TLA 앞단을 보완한다.** TLA는 대형 병원에서 4.75년이면 투자비를 회수할 만큼 경제적입니다. (Kim et al., 2022) 이 로봇은 TLA가 받지 못하는 접수·예외 구간을 맡습니다. 협동로봇을 "TLA와 수작업 사이의 중간 해법"으로 보는 논문도 있습니다. (Komarov et al., 2026)
+3. **로봇은 반복 검수를 하고, 사람은 판단한다.** 병원 약국의 "로봇 조제 → 약사 최종 확인"처럼 사람의 감독과 추적성을 유지하는 하이브리드 구조입니다. (Mukherjee et al., 2026)
+4. **직원을 반복·감염 위험 작업에서 덜어 준다.** 사람의 일자리를 대체하는 것이 목적이 아닙니다. 반복 손작업과 튜브 직접 접촉을 줄이는 것이 목적입니다.
+
+---
+
+## 3. 시스템이 하는 일
+
+```
+접수대(4칸)에 튜브를 올림
+   ↓  접수대 카메라: 칸 점유 감지 · 바코드 미리 읽기(응급 확인) · 손 감지
+처리 순서 결정: 응급(STAT) 먼저 → 먼저 들어온 순
+   ↓  사람 손이 접수대에 있으면 로봇 대기
+① 캡 검사    순응제어로 캡 윗면을 눌러 높이 측정 → 캡 없음·덜 닫힘 검출
+② 집기       그리퍼로 튜브 몸통을 잡음
+③ 검수       부스 카메라: 바코드 판독 · 캡 색(보라/노랑/하늘) · 채혈량
+              → 가상 병원 전산(LIS) 오더와 대조
+④ 분류       통과 → 종류별 거치대 (EDTA / SST / Citrate)
+              반려 → 반려함 + 재채혈 요청 자동 생성
+기록         history.csv · Modbus 레지스터 · 대시보드
+```
+
+### 판정 규칙 ([rules.py](rules.py))
+| 순서 | 검사 | 반려 사유 |
+|---|---|---|
+| 1 | 바코드가 있고 읽히는가 | 라벨 누락/판독 불가 |
+| 2 | 오더가 존재하는가 | 오더 없음 |
+| 3 | 캡 높이가 기준과 맞는가 | 캡 없음/체결 불량 |
+| 4 | 캡 색을 인식했는가 | 튜브 종류 판별 불가 |
+| 5 | 캡 색 = 오더 검사에 필요한 튜브인가 | **튜브 오선택** (예: 응고검사인데 보라 캡) |
+| 6 | Citrate 튜브가 90% 이상 찼는가 | 채혈량 부족 (혈액:항응고제 = 9:1 유지) |
+
+### 화면
+| 대시보드 | 오더·라벨 | 처리 이력 | 현장 셋업 |
+|---|---|---|---|
+| ![](screenshots/dashboard.png) | ![](screenshots/orders.png) | ![](screenshots/history.png) | ![](screenshots/setup_teach.png) |
+
+---
+
+## 4. 구조와 통신 흐름
+
+```mermaid
+flowchart LR
+    subgraph PC["노트북 (app.py)"]
+        UI["PyQt6 대시보드"]
+        CTRL["controller<br/>스케줄러·시퀀스"]
+        VIS["vision<br/>바코드·캡 색·채혈량·손"]
+        RULE["rules<br/>판정 규칙"]
+        LIS[("orders.csv<br/>가상 LIS")]
+        MB["내장 Modbus 서버<br/>:502"]
+    end
+    CAM1["접수대 웹캠"] --> VIS
+    CAM2["검수 부스 웹캠"] --> VIS
+    VIS --> CTRL
+    LIS --> RULE --> CTRL
+    CTRL -->|"TCP :20000<br/>MOVEJ·MOVEL·GRIP·PROBE·POS"| ROBOT["두산 협동로봇<br/>robot.drl"]
+    ROBOT -->|"OK · PROBE,z · POS,..."| CTRL
+    CTRL --> MB
+    CTRL --> UI
+```
+
+- **로봇 프로그램에는 좌표가 없습니다.** PC가 명령마다 좌표를 보내고, 로봇은 실행만 합니다. 현장에서 좌표를 다시 따도 로봇 코드는 고치지 않습니다.
+- Modbus 레지스터 표는 [modbus_io.py](modbus_io.py) 맨 위에 있습니다. 총 처리 수, 종류별 분류 수, 반려 수, 응급 수, 마지막 결과와 사유, 대기 수, 로봇 상태, 캡 Z, 채혈량.
+
+---
+
+## 5. 실행
+
+```
+실행.bat 더블클릭
+(또는) ..\.vevn\Scripts\python.exe app.py
+```
+- 필요한 패키지: `PyQt6 pymodbus==3.13.1 opencv-python numpy pillow mediapipe`
+- 로봇 없이 테스트: 앱을 켠 뒤 `python fake_robot.py`
+- 자동 검사: `python test_core.py`
+
+## 6. 현장 2시간 체크리스트
+
+| 시간 | 할 일 |
+|---|---|
+| 0:00–0:15 | 랜선과 웹캠 연결 → '현장 셋업 ① 연결'에 뜬 노트북 IP를 `robot.drl`의 `PC_IP`에 입력 → 로봇 실행 → "연결됨" 확인 |
+| 0:15–0:50 | '② 티칭': 8곳에서 '현재 위치 저장' → 단계 테스트로 확인 → 정상 튜브로 '캡 기준 높이 측정' |
+| 0:50–1:20 | '③ 비전 보정': 빈 접수대 저장 → ROI 맞추기 → EDTA·SST·CIT 색 학습 → 채혈량 100% 기준 저장 |
+| 1:20–2:00 | 대시보드 '자동 운전 시작' → 시나리오 시연·녹화 |
+
+**티칭 위치 8곳**
+1. 대기 위치
+2. 접수대 첫 칸 (잡는 높이)
+3. 접수대 끝 칸 (잡는 높이)
+4. 검수 부스
+5. 분류 거치대 EDTA 줄 첫 칸 (꽂힌 높이)
+6. EDTA 줄 끝 칸
+7. CIT 줄 첫 칸
+8. 반려함
+
+사이에 있는 칸 좌표는 자동으로 계산됩니다.
+
+**현장 팁**
+- 투명 튜브가 잘 보이도록 접수대 뒤에 **어두운 배경판**을 세우세요.
+- 칸이 EMPTY로 나오면 '칸 감지 기준'을 낮추세요.
+- 불안정한 검사(손 감지, 캡 검사, 채혈량)는 ① 연결 탭에서 끌 수 있습니다. 하나를 꺼도 나머지 시연은 그대로 됩니다.
+- 라벨은 **세로 바코드(막대 0.4mm)**를 권장합니다. 지름 14mm 튜브의 곡면을 시뮬레이션한 결과, QR은 15개 조건 중 5~8개에서만 읽혔고 바코드는 14개에서 읽혔습니다.
+
+## 7. 파일
+| 파일 | 역할 |
+|---|---|
+| [app.py](app.py) | UI (대시보드 / 오더·라벨 / 처리 이력 / 현장 셋업) |
+| [controller.py](controller.py) | 카메라 스레드, 자동 운전 순서, 기록 |
+| [vision.py](vision.py) | 바코드·QR, 캡 색, 채혈량, 접수대 점유, 손 감지 |
+| [rules.py](rules.py) | 판정 규칙, 응급 우선 순서 |
+| [lis.py](lis.py) | 가상 오더 DB (`orders.csv`) |
+| [labels.py](labels.py) | 라벨 인쇄 이미지 (300dpi A4) |
+| [robot_link.py](robot_link.py) | 로봇 소켓 서버 |
+| [modbus_io.py](modbus_io.py) | 내장 Modbus 서버 |
+| [robot.drl](robot.drl) | 로봇 프로그램 (명령 실행기, 좌표 없음) |
+| [fake_robot.py](fake_robot.py) | 가짜 로봇 |
+| [test_core.py](test_core.py) | 핵심 로직 자동 검사 |
+
+## 8. 한계 (과장하지 않는 것)
+- **처리량**: 고속 분류기나 TLA보다 느립니다. 대형 검사실의 본 라인을 대체하지 않습니다.
+- **손 감지**: 일반 웹캠으로 손을 감지하는 기능은 공인된 안전 장치(안전정격 장치)가 아닙니다. 협동로봇 자체의 충돌 감지·힘 제한 기능 위에 얹은 **추가 대기 기능**입니다.
+- **검출 범위**: 검체 거부 사유 중 흔한 용혈과 응고는 이 시스템으로 검출하지 못합니다. 대상은 라벨, 튜브 종류, 채혈량, 캡입니다.
+- **시연 조건**: 실제 채혈관 대신 14mm 튜브에 색 테이프와 색 물로 만든 모형을 씁니다.
+- **근거 자료**: 일부(벤더 사례, 학회 초록)는 동료심사 논문이 아닙니다. 아래 출처에 표시했습니다.
+
+## 9. 참고문헌
+**분석 전 단계와 TAT**
+- Chung HJ, Lee W, Chun S, Park HI, Min WK. Analysis of turnaround time by subdividing three phases for outpatient chemistry specimens. *Ann Clin Lab Sci* 2009;39(2):144-149.
+- Meyer AE, Broz K, Wilson L, Mayo MM. Sample receipt is a turnaround time bottleneck. *Am J Clin Pathol* 2012;138(suppl_1):A053. *(학회 초록)*
+- 유화종, 김의곤, 배재춘, 유광현. 응급실 검체운반 개선을 통한 응급검사 TAT 관리. 임상검사정보학회 초록집 2008. *(학회 초록)*
+- Hawkins RC. Laboratory turnaround time. *Clin Biochem Rev* 2007;28(4):179-194.
+
+**분석 전 오류**
+- Plebani M. Errors in clinical laboratories or errors in laboratory medicine? *Clin Chem Lab Med* 2006;44(6):750-759.
+- Wagar EA et al. Specimen labeling errors: a Q-Probes analysis of 147 clinical laboratories. *Arch Pathol Lab Med* 2008;132(10):1617-1622.
+- Valenstein PN, Raab SS, Walsh MK. Identification errors involving clinical laboratories. *Arch Pathol Lab Med* 2006;130(8):1106-1113.
+
+**지연·부적합 검체의 영향**
+- Phelan MP et al. Seeing red: blood sample hemolysis is associated with prolonged emergency department throughput. *J Appl Lab Med* 2020;5(4):732-737.
+- Holland LL, Smith LL, Blick KE. Reducing laboratory turnaround time outliers can reduce emergency department patient length of stay. *Am J Clin Pathol* 2005;124(5):672-674.
+- Kaushik N et al. Reduction in laboratory turnaround time decreases emergency room length of stay. *Open Access Emerg Med* 2018;10:37-45.
+
+**검사 자동화와 협동로봇**
+- Kim K, Lee SG, Kim TH, Lee SG. Economic evaluation of total laboratory automation in the clinical laboratory of a tertiary care hospital. *Ann Lab Med* 2022;42(1):89-95.
+- Nam Y, Park HD. Revolutionizing laboratory practices: pioneering trends in total laboratory automation. *Ann Lab Med* 2025;45(5):472-483.
+- Komarov AG et al. Collaborative robotic systems for pre-analytical processing of biological specimens in a medical laboratory. *Diagnostics* 2026;16(7):1093.
+- Mukherjee S et al. Collaborative robotics, mobile platforms, and total laboratory automation in clinical diagnostics. *Diagnostics* 2026;16(4):518.
+- ARUP Laboratories. Attaining Six Sigma levels in the laboratory. 2017. *(기관 뉴스)*
+- Universal Robots. Gentofte Hospital case story. *(벤더 자료)*
+- ABB. Collaborative robot at Karolinska University Laboratory. 2019. *(벤더 자료)*
+
+**작업자 안전**
+- Hand washing weak link in preventing microbial contamination in labs. *Clin Chem* 2020 (ADLM CLN 요약).

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+# 실행 중 자동 생성 (현장마다 다름)
+history.csv
+empty_rack.png
