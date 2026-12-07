@@ -1,95 +1,88 @@
-"""UI 디자인: 색상, 스타일시트, 카드·KPI·거치대·그래프 위젯."""
+"""UI 디자인: 색상, 스타일시트, 카드·KPI·거치대·그래프 위젯.
+
+키 컬러는 청록 하나. 빨강은 사람 확인이 필요한 상태에만, 튜브 색(초록·노랑·파랑)은 튜브를 표시할 때만 씁니다.
+"""
 
 from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import (
-    QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
-)
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-BG = "#F1F6F4"
+BG = "#F4F7F7"
 CARD = "#FFFFFF"
-BORDER = "#E2ECE8"
-TEXT = "#10261F"
-MUTED = "#6E827C"
-PRIMARY = "#10B981"
-PRIMARY_DARK = "#059669"
-MINT_SOFT = "#E6F7F0"
-DANGER = "#EF4444"
-DANGER_SOFT = "#FDECEC"
-WARN = "#F59E0B"
-WARN_SOFT = "#FEF4DE"
-TYPE_COLOR = {"EDTA": "#22C55E", "SST": "#EAB308", "CIT": "#3B82F6", "REJECT": DANGER}
+BORDER = "#E3EAE9"
+TEXT = "#18302C"
+MUTED = "#72847F"
+PRIMARY = "#14A096"          # 청록 (키 컬러)
+PRIMARY_DARK = "#0D7A72"
+MINT_SOFT = "#E4F3F1"
+DANGER = "#D9484E"           # 사람 확인 필요 상태에만
+DANGER_SOFT = "#FBEDEE"
+WARN = DANGER                # 경고도 같은 빨강 하나로 (색 종류를 늘리지 않음)
+WARN_SOFT = DANGER_SOFT
+TYPE_COLOR = {"EDTA": "#2FAE5B", "SST": "#E0B21B", "CIT": "#3A78D8", "REJECT": DANGER}
 TYPE_LABEL = {"EDTA": "초록 튜브", "SST": "노랑 튜브", "CIT": "파랑 튜브", "REJECT": "확인 요청"}
 
 STYLE = f"""
 * {{ font-family: 'Malgun Gothic'; color: {TEXT}; }}
-QMainWindow, #page {{ background: {BG}; }}
+QMainWindow, #page, QScrollArea, #scrollBody {{ background: {BG}; border: none; }}
 #sidebar {{ background: {CARD}; border-right: 1px solid {BORDER}; }}
-#logoMark {{ background: {PRIMARY}; color: white; border-radius: 12px; font-size: 22px; font-weight: 800; }}
-#logoText {{ font-size: 17px; font-weight: 800; }}
-#logoSub {{ font-size: 11px; color: {MUTED}; }}
+#logoMark {{ background: {PRIMARY}; color: white; border-radius: 10px; font-size: 20px; font-weight: 800; }}
+#logoText {{ font-size: 16px; font-weight: 800; }}
 QPushButton#nav {{
-    text-align: left; padding: 12px 16px; border: none; border-radius: 12px;
-    font-size: 14px; color: {MUTED}; background: transparent;
+    text-align: left; padding: 10px 14px; border: none; border-radius: 10px;
+    font-size: 14px; color: {MUTED}; background: transparent; min-height: 22px;
 }}
-QPushButton#nav:hover {{ background: {MINT_SOFT}; color: {PRIMARY_DARK}; }}
-QPushButton#nav:checked {{ background: {PRIMARY}; color: white; font-weight: 700; }}
-#card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 18px; }}
-#cardTitle {{ font-size: 15px; font-weight: 700; }}
-#cardSub, #muted {{ color: {MUTED}; font-size: 12px; }}
-#pageTitle {{ font-size: 24px; font-weight: 800; }}
-#kpiValue {{ font-size: 28px; font-weight: 800; }}
+QPushButton#nav:hover {{ color: {PRIMARY_DARK}; }}
+QPushButton#nav:checked {{ background: {MINT_SOFT}; color: {PRIMARY_DARK}; font-weight: 700; }}
+#card {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 14px; }}
+#cardTitle {{ font-size: 14px; font-weight: 700; }}
+#muted {{ color: {MUTED}; font-size: 12px; }}
+#pageTitle {{ font-size: 22px; font-weight: 800; }}
+#kpiValue {{ font-size: 26px; font-weight: 800; }}
 #kpiLabel {{ color: {MUTED}; font-size: 12px; }}
-#video {{ background: #0D1F1A; border-radius: 14px; color: #8FA9A1; font-size: 13px; }}
-#bigIp {{ font-size: 34px; font-weight: 800; color: {PRIMARY_DARK}; }}
+#video {{ background: #142522; border-radius: 10px; color: #8DA39D; font-size: 13px; }}
+#bigIp {{ font-size: 30px; font-weight: 800; color: {PRIMARY_DARK}; }}
 QPushButton {{
-    background: {CARD}; border: 1px solid {BORDER}; border-radius: 10px;
-    padding: 8px 14px; font-size: 13px;
+    background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px;
+    padding: 6px 14px; font-size: 13px; min-height: 22px;
 }}
 QPushButton:hover {{ border-color: {PRIMARY}; color: {PRIMARY_DARK}; }}
 QPushButton:disabled {{ color: #A9B8B3; }}
 QPushButton#primary {{ background: {PRIMARY}; color: white; border: none; font-weight: 700; }}
 QPushButton#primary:hover {{ background: {PRIMARY_DARK}; color: white; }}
-QPushButton#danger {{ background: {DANGER}; color: white; border: none; font-weight: 700; }}
-QPushButton#danger:hover {{ background: #DC2626; color: white; }}
-QPushButton#seg {{ border-radius: 10px; padding: 8px 18px; }}
-QPushButton#seg:checked {{ background: {TEXT}; color: white; border: none; font-weight: 700; }}
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    background: {BG}; border: 1px solid {BORDER}; border-radius: 9px; padding: 6px 10px; font-size: 13px;
+QPushButton#danger {{ background: {CARD}; color: {DANGER}; border: 1px solid {DANGER}; font-weight: 700; }}
+QPushButton#danger:hover {{ background: {DANGER_SOFT}; }}
+QPushButton#seg {{ border-radius: 8px; padding: 6px 16px; }}
+QPushButton#seg:checked {{ background: {PRIMARY}; color: white; border: none; font-weight: 700; }}
+QLineEdit, QComboBox, QSpinBox {{
+    background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px 10px;
+    font-size: 13px; min-height: 24px;
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {PRIMARY}; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
-QComboBox::drop-down {{ border: none; width: 26px; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox QAbstractItemView {{ background: {CARD}; border: 1px solid {BORDER}; selection-background-color: {MINT_SOFT}; }}
-QCheckBox {{ font-size: 13px; spacing: 8px; }}
-QCheckBox::indicator {{ width: 18px; height: 18px; border-radius: 5px; border: 1px solid {BORDER}; background: {BG}; }}
+QCheckBox {{ font-size: 13px; spacing: 8px; min-height: 26px; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid #C5D3CF; background: {CARD}; }}
 QCheckBox::indicator:checked {{ background: {PRIMARY}; border-color: {PRIMARY}; }}
 QTableWidget {{
     background: {CARD}; border: none; gridline-color: transparent; font-size: 13px;
-    selection-background-color: {MINT_SOFT}; selection-color: {TEXT}; alternate-background-color: #F8FBFA;
+    selection-background-color: {MINT_SOFT}; selection-color: {TEXT}; alternate-background-color: #F8FAFA;
 }}
 QHeaderView::section {{
     background: {CARD}; border: none; border-bottom: 1px solid {BORDER};
-    color: {MUTED}; font-size: 12px; font-weight: 700; padding: 8px;
+    color: {MUTED}; font-size: 12px; font-weight: 700; padding: 6px;
 }}
 QListWidget {{ background: transparent; border: none; font-size: 13px; }}
-QScrollBar:horizontal {{ height: 0; }}
-QListWidget::item {{ border-radius: 10px; padding: 8px; margin: 2px 0; }}
-QListWidget::item:selected {{ background: {MINT_SOFT}; color: {TEXT}; border: 2px solid {PRIMARY}; }}
-#statBox {{ background: {DANGER_SOFT}; border-radius: 10px; }}
+QListWidget::item {{ border-radius: 8px; padding: 6px; margin: 1px 0; }}
+QListWidget::item:selected {{ background: {MINT_SOFT}; color: {TEXT}; border: 1px solid {PRIMARY}; }}
+#statBox {{ background: {DANGER_SOFT}; border-radius: 8px; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; }}
-QScrollBar::handle:vertical {{ background: #CFDDD8; border-radius: 4px; min-height: 30px; }}
+QScrollBar::handle:vertical {{ background: #CDD9D5; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QScrollBar:horizontal {{ height: 0; }}
 QToolTip {{ background: {TEXT}; color: white; border: none; padding: 6px; }}
 """
-
-
-def shadow(widget):
-    effect = QGraphicsDropShadowEffect(widget)
-    effect.setBlurRadius(28)
-    effect.setOffset(0, 6)
-    effect.setColor(QColor(16, 70, 52, 22))
-    widget.setGraphicsEffect(effect)
 
 
 def label(text, name=None, wrap=False):
@@ -101,21 +94,15 @@ def label(text, name=None, wrap=False):
 
 
 class Card(QFrame):
-    def __init__(self, title=None, subtitle=None, right=None):
+    def __init__(self, title=None, right=None):
         super().__init__()
         self.setObjectName("card")
-        shadow(self)
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(20, 18, 20, 18)
-        self.body.setSpacing(12)
+        self.body.setContentsMargins(18, 14, 18, 16)
+        self.body.setSpacing(10)
         if title:
             head = QHBoxLayout()
-            titles = QVBoxLayout()
-            titles.setSpacing(2)
-            titles.addWidget(label(title, "cardTitle"))
-            if subtitle:
-                titles.addWidget(label(subtitle, "cardSub"))
-            head.addLayout(titles)
+            head.addWidget(label(title, "cardTitle"))
             head.addStretch()
             if right is not None:
                 head.addWidget(right)
@@ -127,38 +114,26 @@ class Card(QFrame):
 
 
 class Pill(QLabel):
-    """상태 표시 알약 (점 + 글자)"""
+    """상태 표시 (점 + 글자). 정상 = 청록, 대기 = 회색, 문제 = 빨강"""
 
-    def __init__(self, text=""):
+    def __init__(self):
         super().__init__()
-        self.set(text, MUTED, BG)
+        self.set("", "idle")
 
-    def set(self, text, color, background):
-        self.setText(f"●  {text}")
-        self.setStyleSheet(f"background:{background}; color:{color}; border-radius:13px;"
-                           f"padding:5px 12px; font-size:12px; font-weight:700;")
+    def set(self, text, state):
+        dot = {"ok": PRIMARY, "idle": "#A7B5B1", "bad": DANGER}[state]
+        self.setText(f"<span style='color:{dot}'>●</span>&nbsp; {text}")
+        self.setStyleSheet(f"background:{CARD}; border:1px solid {BORDER}; border-radius:12px;"
+                           f"padding:4px 12px; font-size:12px; font-weight:700;")
 
 
 class KpiCard(Card):
-    def __init__(self, icon, title, color):
+    def __init__(self, title):
         super().__init__()
-        self.body.setContentsMargins(18, 16, 18, 16)
-        row = QHBoxLayout()
-        badge = QLabel(icon)
-        badge.setFixedSize(46, 46)
-        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        c = QColor(color)
-        badge.setStyleSheet(f"background:rgba({c.red()},{c.green()},{c.blue()},34); color:{color};"
-                            "border-radius:14px; font-size:20px; font-weight:800;")
-        row.addWidget(badge)
-        texts = QVBoxLayout()
-        texts.setSpacing(0)
+        self.body.setSpacing(2)
+        self.body.addWidget(label(title, "kpiLabel"))
         self.value = label("0", "kpiValue")
-        texts.addWidget(label(title, "kpiLabel"))
-        texts.addWidget(self.value)
-        row.addLayout(texts)
-        row.addStretch()
-        self.body.addLayout(row)
+        self.body.addWidget(self.value)
         self.hint = label("", "muted")
         self.body.addWidget(self.hint)
 
@@ -170,7 +145,7 @@ class VideoView(QLabel):
         super().__init__(placeholder)
         self.setObjectName("video")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setMinimumSize(320, 200)
+        self.setMinimumSize(280, 180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._pix = None
 
@@ -194,7 +169,7 @@ class StepBar(QWidget):
     def __init__(self, steps):
         super().__init__()
         self.steps, self.current = steps, 0
-        self.setMinimumHeight(70)
+        self.setMinimumHeight(62)
 
     def set_step(self, index):
         self.current = index
@@ -204,40 +179,34 @@ class StepBar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         n = len(self.steps)
-        w = self.width()
-        xs = [w * (i + 0.5) / n for i in range(n)]
-        y = 22
-        p.setPen(QPen(QColor(BORDER), 4))
+        xs = [self.width() * (i + 0.5) / n for i in range(n)]
+        y = 18
+        p.setPen(QPen(QColor(BORDER), 3))
         p.drawLine(int(xs[0]), y, int(xs[-1]), y)
         if self.current > 0:
-            p.setPen(QPen(QColor(PRIMARY), 4))
+            p.setPen(QPen(QColor(PRIMARY), 3))
             p.drawLine(int(xs[0]), y, int(xs[self.current]), y)
         for i, (x, name) in enumerate(zip(xs, self.steps)):
             active = i == self.current
-            done = 0 < i < self.current or (self.current > 0 and i == 0)
-            color = QColor(PRIMARY) if (active or done) else QColor("#D5E2DD")
+            reached = i <= self.current
             p.setPen(Qt.PenStyle.NoPen)
-            if active:
-                halo = QColor(PRIMARY)
-                halo.setAlpha(50)
-                p.setBrush(halo)
-                p.drawEllipse(QRectF(x - 17, y - 17, 34, 34))
-            p.setBrush(color)
-            p.drawEllipse(QRectF(x - 10, y - 10, 20, 20))
+            p.setBrush(QColor(PRIMARY) if reached else QColor("#D3DEDB"))
+            r = 8 if active else 6
+            p.drawEllipse(QRectF(x - r, y - r, 2 * r, 2 * r))
             p.setPen(QColor(TEXT if active else MUTED))
             font = QFont("Malgun Gothic", 9)
             font.setBold(active)
             p.setFont(font)
-            p.drawText(QRectF(x - 50, y + 20, 100, 24), Qt.AlignmentFlag.AlignCenter, name)
+            p.drawText(QRectF(x - 50, y + 14, 100, 22), Qt.AlignmentFlag.AlignCenter, name)
 
 
 class RackView(QWidget):
-    """분류 거치대: 줄마다 튜브 종류, 채워진 칸은 색 원"""
+    """분류 랙: 줄마다 튜브 색, 채워진 칸은 그 색으로"""
 
     def __init__(self, types):
         super().__init__()
         self.types, self.fill, self.cols = types, {t: 0 for t in types}, 4
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(110)
 
     def set_state(self, fill, cols):
         self.fill, self.cols = fill, cols
@@ -246,26 +215,23 @@ class RackView(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rows = len(self.types)
-        row_h = self.height() / rows
-        name_w = 120
+        row_h = self.height() / len(self.types)
+        name_w = 80
         for r, t in enumerate(self.types):
             y = r * row_h + row_h / 2
             p.setPen(QColor(TEXT))
-            p.setFont(QFont("Malgun Gothic", 10, QFont.Weight.Bold))
-            p.drawText(QRectF(0, y - 12, name_w, 24), Qt.AlignmentFlag.AlignVCenter, TYPE_LABEL[t])
-            avail = self.width() - name_w - 60
-            step = min(44, avail / max(1, self.cols))
+            p.setFont(QFont("Malgun Gothic", 9))
+            p.drawText(QRectF(0, y - 11, name_w, 22), Qt.AlignmentFlag.AlignVCenter, TYPE_LABEL[t].split()[0])
+            step = min(34, (self.width() - name_w - 44) / max(1, self.cols))
             for c in range(self.cols):
                 cx = name_w + step * c + step / 2
                 filled = c < self.fill.get(t, 0)
-                p.setPen(QPen(QColor(TYPE_COLOR[t] if filled else "#D5E2DD"), 2))
-                p.setBrush(QColor(TYPE_COLOR[t]) if filled else QColor(BG))
-                p.drawEllipse(QRectF(cx - 14, y - 14, 28, 28))
+                p.setPen(QPen(QColor(TYPE_COLOR[t] if filled else "#D3DEDB"), 1.5))
+                p.setBrush(QColor(TYPE_COLOR[t]) if filled else QColor(CARD))
+                p.drawEllipse(QRectF(cx - 10, y - 10, 20, 20))
             p.setPen(QColor(MUTED))
-            p.setFont(QFont("Malgun Gothic", 9))
-            p.drawText(QRectF(self.width() - 56, y - 12, 56, 24), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                       f"{self.fill.get(t, 0)}/{self.cols}")
+            p.drawText(QRectF(self.width() - 40, y - 11, 40, 22),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"{self.fill.get(t, 0)}/{self.cols}")
 
 
 class BarChart(QWidget):
@@ -274,7 +240,7 @@ class BarChart(QWidget):
     def __init__(self, categories):
         super().__init__()
         self.categories, self.values = categories, {}
-        self.setMinimumHeight(170)
+        self.setMinimumHeight(150)
 
     def set_values(self, values):
         self.values = values
@@ -283,26 +249,25 @@ class BarChart(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        n = len(self.categories)
-        row_h = self.height() / n
+        row_h = self.height() / len(self.categories)
         top = max([1, *self.values.values()])
-        name_w = 150
+        name_w = 140
         for i, cat in enumerate(self.categories):
             y = i * row_h + row_h / 2
             value = self.values.get(cat, 0)
             p.setPen(QColor(MUTED))
             p.setFont(QFont("Malgun Gothic", 9))
             p.drawText(QRectF(0, y - 10, name_w, 20), Qt.AlignmentFlag.AlignVCenter, cat)
-            full = self.width() - name_w - 40
+            full = self.width() - name_w - 36
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(BG))
-            p.drawRoundedRect(QRectF(name_w, y - 7, full, 14), 7, 7)
+            p.setBrush(QColor("#EDF2F1"))
+            p.drawRoundedRect(QRectF(name_w, y - 5, full, 10), 5, 5)
             if value:
-                p.setBrush(QColor(DANGER if i % 2 == 0 else "#F87171"))
-                p.drawRoundedRect(QRectF(name_w, y - 7, max(14, full * value / top), 14), 7, 7)
+                p.setBrush(QColor(PRIMARY))
+                p.drawRoundedRect(QRectF(name_w, y - 5, max(10, full * value / top), 10), 5, 5)
             p.setPen(QColor(TEXT))
-            p.setFont(QFont("Malgun Gothic", 9, QFont.Weight.Bold))
-            p.drawText(QRectF(self.width() - 34, y - 10, 34, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, str(value))
+            p.drawText(QRectF(self.width() - 30, y - 10, 30, 20),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, str(value))
 
 
 class Toast(QLabel):
@@ -315,10 +280,10 @@ class Toast(QLabel):
         self.timer = QTimer(self, singleShot=True, timeout=self.hide)
 
     def show_message(self, text, kind="error", seconds=8):
-        color, background = {"error": (DANGER, DANGER_SOFT), "warn": ("#B45309", WARN_SOFT),
+        color, background = {"error": (DANGER, DANGER_SOFT), "warn": (TEXT, "#EDF2F1"),
                              "ok": (PRIMARY_DARK, MINT_SOFT)}[kind]
         self.setText(text)
-        self.setStyleSheet(f"background:{background}; color:{color}; border-radius:12px;"
-                           f"padding:12px 16px; font-size:14px; font-weight:700;")
+        self.setStyleSheet(f"background:{background}; color:{color}; border-radius:8px;"
+                           f"padding:10px 14px; font-size:13px; font-weight:700;")
         self.show()
         self.timer.start(seconds * 1000)

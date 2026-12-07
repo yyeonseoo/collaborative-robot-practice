@@ -153,6 +153,8 @@ def draw_booth(img, cfg, result):
     cv2.rectangle(out, (x, y), (x + w, y + h), MINT if code else RED, 2)
     _tag(out, f"LABEL #{code}" if code else "LABEL ?", (x, y + h + 26), MINT if code else RED)
 
+    if not cfg.get("fill_check"):
+        return out
     x, y, w, h = cfg["roi_liquid"]
     cv2.rectangle(out, (x, y), (x + w, y + h), WHITE, 1)
     top, fill = result.get("liquid_top"), result.get("fill_pct")

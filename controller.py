@@ -269,7 +269,7 @@ class Controller(QThread):
             if now_state != last_state:
                 self.state.emit(now_state)
                 if hold:
-                    self.log.emit("모든 대기 칸에 손 감지 → 로봇 대기", "warn")
+                    self.log.emit("모든 칸에 손 감지, 대기", "warn")
                 last_state = now_state
             self.modbus.write(queue=len(waiting), robot_state=2 if hold else 0)
             if not ready:
@@ -310,7 +310,7 @@ class Controller(QThread):
             st.slots[i]["busy"] = True
             info = dict(st.slots[i])
         tag = f"{i + 1}번 칸" + (" [응급]" if info["stat"] else "")
-        self.log.emit(f"{tag} 처리 시작" + (" — 응급 우선" if info["stat"] else ""), "warn" if info["stat"] else "info")
+        self.log.emit(f"{tag} 처리 시작", "warn" if info["stat"] else "info")
         if info["stat"]:
             speak("응급 검체, 우선 처리합니다")
 
@@ -384,7 +384,7 @@ class Controller(QThread):
         warned = False
         while i in self.station.blocked():
             if not warned:
-                self.log.emit(f"{i + 1}번 칸에 손 감지 → 위에서 대기", "warn")
+                self.log.emit(f"{i + 1}번 칸 손 감지, 위에서 대기", "warn")
                 warned = True
             if time.time() > deadline:
                 self.log.emit(f"{i + 1}번 칸은 나중에 처리하고 다른 칸부터", "warn")
@@ -413,7 +413,7 @@ class Controller(QThread):
                 seen.add(r["ts"])
                 results.append(r)
         if not results:
-            self.log.emit("부스 카메라 새 영상 없음 → 판독 불가로 처리", "error")
+            self.log.emit("부스 카메라 영상 없음, 판독 불가", "error")
         return vision.vote(results)
 
     # ── 기록 ──
@@ -441,7 +441,7 @@ class Controller(QThread):
                 writer.writeheader()
             writer.writerow(row)
         if order:
-            lis.set_status(order["order_id"], "접수 완료" if dest != "REJECT" else f"확인 대기: {reason}")
+            lis.set_status(order["order_id"], "접수 완료" if dest != "REJECT" else "확인 대기")
         if place == "review":
             with self.station.lock:
                 self.station.review.append(row)
@@ -455,13 +455,13 @@ class Controller(QThread):
             fill=(obs["fill_pct"] * 10) if obs.get("fill_pct") is not None else 0,
             review=len(self.station.review), stat_waiting=int(self.station.stat_waiting))
         if place == "review":
-            self.log.emit(f"사람 확인 요청 — {reason}: {detail}", "error")
+            self.log.emit(f"확인 요청: {reason}", "error")
             speak(f"{reason.split('/')[0]}, 확인이 필요합니다")
         elif place == "stat":
-            self.log.emit("응급 검체 검수 통과 → 응급 전달 칸", "warn")
+            self.log.emit("응급 검체 전달 칸으로", "warn")
             speak("응급 검체를 전달합니다")
         else:
-            self.log.emit(f"검수 통과 → {dest} 거치대", "ok")
+            self.log.emit(f"통과: {TUBE_NAME[dest]} 줄", "ok")
             speak("검수 통과")
         self.result.emit(row)
         self.review.emit()
@@ -481,7 +481,7 @@ class Controller(QThread):
             writer.writerow([datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["order_id"], row["patient"], row["reason"], status])
         if row["order_id"] != "-":
             lis.set_status(row["order_id"], status)
-        self.log.emit(f"사람 판단: #{row['order_id']} {row['patient']} → {status}", "ok")
+        self.log.emit(f"#{row['order_id']} {row['patient']}: {status}", "ok")
         self.modbus.write(review=len(self.station.review))
         self.review.emit()
         return row, status
@@ -565,7 +565,7 @@ class Controller(QThread):
         order = lis.load_orders().get(obs["code"]) if obs["code"] else None
         obs["cap_z"] = None
         dest, reason, detail = judge(obs, order, dict(cfg, cap_check=False))
-        self.log.emit(f"테스트 판정: 라벨 {obs['code']}, 캡 {obs['cap_type']}, 채혈량 {obs['fill_pct']} → {dest} {detail}", "info")
+        self.log.emit(f"테스트 판정: 라벨 {obs['code']}, 캡 {TUBE_NAME.get(obs['cap_type'], '-')}, 결과 {detail}", "info")
         self.link.movel(above, cfg["vel"], cfg["acc"])
         self.link.movel(grip_pose, cfg["approach_vel"], cfg["approach_acc"])
         self.link.release()

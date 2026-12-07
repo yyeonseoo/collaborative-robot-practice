@@ -137,13 +137,13 @@ def make_test_sheet(path):
 
 # 시연 시나리오: (오더 번호 또는 None, 붙일 튜브의 캡 스티커 색, 장면 설명)
 DEMO = [
-    ("1001", "초록", "정상 → 초록 줄로 분류"),
-    ("1005", "파랑", "응급 → 나중에 올려도 먼저 처리, 응급 전달 칸"),
-    ("1002", "초록", "스티커 불일치 (응고검사인데 초록) → 사람 확인"),
-    ("1004", "노랑", "캡을 빼고 올림 → 캡 없음 → 사람 확인"),
-    ("1006", "노랑", "정상 → 노랑 줄로 분류"),
-    ("1003", "파랑", "정상 → 파랑 줄로 분류 (예비)"),
-    (None, "노랑", "라벨을 붙이지 않음 → 라벨 누락 → 사람 확인"),
+    ("1001", "초록", "정상, 초록 줄로 분류"),
+    ("1005", "파랑", "응급, 나중에 올려도 먼저 처리"),
+    ("1002", "초록", "응고검사인데 초록 스티커, 사람 확인"),
+    ("1004", "노랑", "캡을 빼고 올림, 사람 확인"),
+    ("1006", "노랑", "정상, 노랑 줄로 분류"),
+    ("1003", "파랑", "정상, 파랑 줄로 분류 (예비)"),
+    (None, "노랑", "라벨 없이 올림, 사람 확인"),
 ]
 
 
@@ -157,7 +157,7 @@ def make_demo_sheet(path, copies=2):
     y = m
     draw.text((m, y), "PreLab QC 시연용 바코드 라벨", font=_font(16), fill=0)
     y += round(9 * MM)
-    draw.text((m, y), "반드시 '실제 크기(100%)'로 인쇄  ·  아래 막대가 정확히 50mm인지 자로 확인", font=_font(9), fill=0)
+    draw.text((m, y), "실제 크기(100%)로 인쇄. 아래 막대가 50mm인지 자로 확인", font=_font(9), fill=0)
     y += round(6 * MM)
     draw.rectangle([m, y, m + round(50 * MM), y + round(2 * MM)], fill=0)
     draw.text((m + round(52 * MM), y - round(1 * MM)), "← 50mm", font=_font(8), fill=0)
@@ -168,7 +168,7 @@ def make_demo_sheet(path, copies=2):
     y += round(7 * MM)
     for i, (oid, color, scene) in enumerate(DEMO, start=1):
         who = f"#{oid} {orders[oid]['patient']}" if oid in orders else "라벨 없음"
-        draw.text((m, y), f"{i}.  {who:<12}   →  {color} 스티커 튜브   :  {scene}", font=_font(9), fill=0)
+        draw.text((m, y), f"{i}.  {who:<12}   {color} 스티커 튜브   {scene}", font=_font(9), fill=0)
         y += round(6 * MM)
     y += round(5 * MM)
     draw.line([m, y, A4[0] - m, y], fill=160, width=3)
@@ -183,7 +183,7 @@ def make_demo_sheet(path, copies=2):
             label = make_label(orders[oid], "barcode")
             if x + label.width > A4[0] - m:
                 x, y, row_h = m, y + row_h + gap, 0
-            draw.text((x, y), f"{i}번 · {color}", font=_font(8), fill=0)
+            draw.text((x, y), f"{i}번 {color}", font=_font(8), fill=0)
             page.paste(label, (x, y + round(5 * MM)))
             x += label.width + gap
             row_h = max(row_h, label.height + round(5 * MM))

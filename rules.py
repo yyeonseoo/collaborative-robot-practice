@@ -33,7 +33,7 @@ def judge(obs, order, cfg):
 
     need = required_tube(order)
     if cap != need:
-        return "REJECT", "튜브 오선택", f"{order['test']}는 {TUBE_NAME.get(need, need)} 필요 / 실제 {TUBE_NAME[cap]}"
+        return "REJECT", "튜브 오선택", f"{TUBE_NAME.get(need, need)}여야 하는데 {TUBE_NAME[cap]}"
 
     fill = obs.get("fill_pct")
     if cfg.get("fill_check") and cap == "CIT" and fill is not None and fill < cfg["fill_min_pct"]:
