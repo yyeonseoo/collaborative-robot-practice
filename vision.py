@@ -19,7 +19,7 @@ MINT = (129, 185, 16)       # BGR
 RED = (68, 68, 239)
 AMBER = (11, 158, 245)
 WHITE = (255, 255, 255)
-TYPE_BGR = {"EDTA": (200, 80, 150), "SST": (40, 200, 240), "CIT": (230, 190, 90)}
+TYPE_BGR = {"EDTA": (80, 190, 40), "SST": (40, 200, 240), "CIT": (230, 130, 60)}
 
 _qr = cv2.QRCodeDetector()
 _bar = cv2.barcode.BarcodeDetector()
@@ -145,7 +145,7 @@ def draw_booth(img, cfg, result):
     cap = result.get("cap_type")
     color = TYPE_BGR.get(cap, RED)
     cv2.rectangle(out, (x, y), (x + w, y + h), color, 3)
-    name = {"EDTA": "PURPLE", "SST": "YELLOW", "CIT": "SKY BLUE"}.get(cap, "?")
+    name = {"EDTA": "GREEN", "SST": "YELLOW", "CIT": "BLUE"}.get(cap, "?")
     _tag(out, f"CAP {name}", (x, y - 8), color)
 
     x, y, w, h = cfg["roi_label"]

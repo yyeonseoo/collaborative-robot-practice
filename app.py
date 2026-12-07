@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
 
         opts = Card("3. 검사 옵션", "현장에서 불안정한 기능은 꺼도 시연이 계속됩니다")
         for key, text in (("hand_check", "손 감지 시 로봇 대기"), ("cap_check", "캡 체결 검사 (순응제어)"),
-                          ("fill_check", "채혈량 검사 (하늘 튜브, 이번엔 사용 안 함)"), ("speech", "음성 안내")):
+                          ("fill_check", "채혈량 검사 (파랑 튜브, 이번엔 사용 안 함)"), ("speech", "음성 안내")):
             box = QCheckBox(text)
             box.setChecked(bool(self.cfg[key]))
             box.toggled.connect(lambda on, key=key: self.set_cfg(key, on))
@@ -483,7 +483,7 @@ class MainWindow(QMainWindow):
             grid.addWidget(button("이동", None, lambda _, n=name: self.move_to_point(n)), r, 3)
         pts.body.addLayout(grid)
         pts.add(label("• 접수대·분류 거치대는 양 끝만 저장하면 사이 칸은 자동 계산됩니다.\n"
-                      "• 분류 랙: 줄마다 캡 스티커 색 하나 (보라 → 노랑 → 하늘 순서). 칸 수는 ① 연결 탭에서 설정.\n"
+                      "• 분류 랙: 줄마다 캡 스티커 색 하나 (초록 → 노랑 → 파랑 순서). 칸 수는 ① 연결 탭에서 설정.\n"
                       "• 직접교시가 프로그램 실행 중 안 되면: 프로그램 정지 → 손으로 이동 → 다시 실행 → '저장'.",
                       "muted", wrap=True))
         pts.body.addStretch()

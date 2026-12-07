@@ -18,8 +18,8 @@ DANGER = "#EF4444"
 DANGER_SOFT = "#FDECEC"
 WARN = "#F59E0B"
 WARN_SOFT = "#FEF4DE"
-TYPE_COLOR = {"EDTA": "#8B5CF6", "SST": "#EAB308", "CIT": "#38BDF8", "REJECT": DANGER}
-TYPE_LABEL = {"EDTA": "보라 튜브", "SST": "노랑 튜브", "CIT": "하늘 튜브", "REJECT": "확인 요청"}
+TYPE_COLOR = {"EDTA": "#22C55E", "SST": "#EAB308", "CIT": "#3B82F6", "REJECT": DANGER}
+TYPE_LABEL = {"EDTA": "초록 튜브", "SST": "노랑 튜브", "CIT": "파랑 튜브", "REJECT": "확인 요청"}
 
 STYLE = f"""
 * {{ font-family: 'Malgun Gothic'; color: {TEXT}; }}
