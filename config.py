@@ -32,7 +32,7 @@ DEFAULTS = {
     "approach_vel": 20, "approach_acc": 20,
 
     # 접수대 / 분류 거치대
-    "in_slots": 4,
+    "in_slots": 3,                 # 홀판 한 줄 6구멍 중 1·3·5번 (구멍 간격이 좁아 한 칸씩 건너뜀)
     "out_cols": 4,                 # 튜브 종류 하나에 쓰는 칸 수
     "out_layout": "rows",          # rows: 줄마다 종류 하나(3줄) / line: 한 줄을 EDTA·SST·CIT 구간으로 나눔
     "lift_mm": 90,                 # 튜브를 거치대에서 뽑아 올리는 높이
