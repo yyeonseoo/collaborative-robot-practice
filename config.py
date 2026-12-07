@@ -32,7 +32,8 @@ DEFAULTS = {
 
     # 접수대 / 분류 거치대
     "in_slots": 4,
-    "out_cols": 4,                 # 분류 거치대 한 줄(튜브 종류 하나)의 칸 수
+    "out_cols": 4,                 # 튜브 종류 하나에 쓰는 칸 수
+    "out_layout": "rows",          # rows: 줄마다 종류 하나(3줄) / line: 한 줄을 EDTA·SST·CIT 구간으로 나눔
     "lift_mm": 90,                 # 튜브를 거치대에서 뽑아 올리는 높이
     "insert_mm": 30,               # 분류 거치대에 꽂기 전 위에서 멈추는 높이
 
@@ -76,9 +77,9 @@ POINTS = [
     ("IN_1", "접수대 1번 칸 (잡는 높이)"),
     ("IN_LAST", "접수대 마지막 칸 (잡는 높이)"),
     ("BOOTH", "검수 부스 (카메라 앞)"),
-    ("OUT_FIRST", "분류 거치대 EDTA 줄 첫 칸 (꽂힌 높이)"),
-    ("OUT_ROW_END", "분류 거치대 EDTA 줄 마지막 칸"),
-    ("OUT_COL_END", "분류 거치대 CIT 줄 첫 칸"),
+    ("OUT_FIRST", "분류 거치대 첫 칸 = EDTA 첫 칸 (꽂힌 높이)"),
+    ("OUT_ROW_END", "분류 거치대 같은 줄 마지막 칸"),
+    ("OUT_COL_END", "CIT 줄 첫 칸 (한 줄 방식이면 아무 위치나)"),
     ("REJECT", "반려함 위 (놓는 높이)"),
 ]
 
@@ -121,11 +122,20 @@ def slot_pose(points, cfg, index):
 
 
 def out_pose(points, cfg, tube_type, col):
-    """분류 거치대 (튜브 종류 줄, col번 칸) 자세: 세 모서리로 격자 계산."""
+    """분류 거치대에서 (튜브 종류, col번 칸)의 자세.
+
+    rows: 세 모서리로 격자 계산 (줄 = 튜브 종류)
+    line: 첫 칸~마지막 칸 한 줄을 종류별 구간으로 나눔 (EDTA 칸들 → SST 칸들 → CIT 칸들)
+    """
     row = TUBE_TYPES.index(tube_type)
-    rows, cols = len(TUBE_TYPES), cfg["out_cols"]
     origin = points["OUT_FIRST"]["x"]
     row_end = points["OUT_ROW_END"]["x"]
+    if cfg.get("out_layout") == "line":
+        total = len(TUBE_TYPES) * cfg["out_cols"]
+        index = row * cfg["out_cols"] + col
+        pose = lerp(origin, row_end, index / (total - 1) if total > 1 else 0)
+        return pose[:3] + list(origin[3:])
+    rows, cols = len(TUBE_TYPES), cfg["out_cols"]
     col_end = points["OUT_COL_END"]["x"]
     pose = list(origin)
     for axis in range(3):  # 위치(x, y, z)만 격자 보간, 자세(rx, ry, rz)는 첫 칸과 동일

@@ -409,7 +409,18 @@ class MainWindow(QMainWindow):
             box.setChecked(bool(self.cfg[key]))
             box.toggled.connect(lambda on, key=key: self.set_cfg(key, on))
             opts.add(box)
-        for key, text, lo, hi in (("out_cols", "분류 거치대 한 줄 칸 수", 1, 12), ("lift_mm", "들어 올리는 높이(mm)", 20, 200),
+        r = QHBoxLayout()
+        r.addWidget(label("분류 거치대 배치"))
+        layout_box = QComboBox()
+        layout_box.addItem("줄마다 종류 하나 (3줄)", "rows")
+        layout_box.addItem("한 줄을 종류별 구간으로 나눔", "line")
+        layout_box.setCurrentIndex(1 if self.cfg.get("out_layout") == "line" else 0)
+        layout_box.currentIndexChanged.connect(lambda _: self.set_cfg("out_layout", layout_box.currentData()))
+        layout_box.setFixedWidth(220)
+        r.addWidget(layout_box)
+        opts.body.addLayout(r)
+        for key, text, lo, hi in (("in_slots", "접수대 칸 수 (재시작 후 적용)", 2, 8),
+                                  ("out_cols", "튜브 종류 하나당 칸 수", 1, 12), ("lift_mm", "들어 올리는 높이(mm)", 20, 200),
                                   ("insert_mm", "꽂기 전 멈춤 높이(mm)", 5, 100), ("vel", "이동 속도", 5, 100),
                                   ("approach_vel", "접근 속도", 5, 60), ("fill_min_pct", "채혈량 기준(%)", 50, 100),
                                   ("cap_tol_mm", "캡 높이 허용 오차(mm)", 1, 20),

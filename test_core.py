@@ -46,6 +46,12 @@ def test_grid():
     assert out_pose(pts, c, "EDTA", 3)[:2] == [90, 600]
     assert out_pose(pts, c, "SST", 0)[:2] == [0, 630]
     assert out_pose(pts, c, "CIT", 2)[:2] == [60, 660]
+    # 한 줄 방식: 12칸(0~110mm)을 EDTA 0~3, SST 4~7, CIT 8~11로 나눔
+    line = dict(c, out_layout="line")
+    pts["OUT_ROW_END"]["x"][0] = 110
+    assert out_pose(pts, line, "EDTA", 0)[:2] == [0, 600]
+    assert out_pose(pts, line, "SST", 0)[0] == 40
+    assert out_pose(pts, line, "CIT", 3)[0] == 110
 
 
 def test_codes():
