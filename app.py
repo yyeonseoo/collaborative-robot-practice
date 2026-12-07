@@ -23,7 +23,7 @@ import labels
 import lis
 import vision
 from config import POINTS, ROOT, TUBE_TYPES, save_config
-from controller import HISTORY_FIELDS, HISTORY_FILE, STEPS, CameraWorker, Controller, Station
+from controller import DECISION_FILE, HISTORY_FILE, STEPS, CameraWorker, Controller, Station
 from modbus_io import ModbusIO
 from robot_link import RobotLink
 from rules import REASON_CODE, next_slot
@@ -125,6 +125,7 @@ class MainWindow(QMainWindow):
         c.stats.connect(self.on_stats)
         c.state.connect(self.on_state)
         c.alert.connect(lambda text: self.toast.show_message(text, "error"))
+        c.review.connect(self.refresh_review)
         c.start()
         for role in ("reception", "booth"):
             self.start_camera(role)
@@ -134,6 +135,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1500, self.check_modbus)
         self.refresh_orders()
         self.refresh_history()
+        self.refresh_review()
         self.add_log("프로그램 시작 — 로봇 접속 대기 중", "info")
 
     # ── 레이아웃 공통 ─────────────────────────────────
@@ -216,7 +218,7 @@ class MainWindow(QMainWindow):
         kpis.setSpacing(16)
         self.kpi_total = KpiCard("∑", "오늘 처리", PRIMARY)
         self.kpi_pass = KpiCard("✓", "검수 통과", "#0EA5E9")
-        self.kpi_reject = KpiCard("✕", "반려 (재채혈 요청)", DANGER)
+        self.kpi_reject = KpiCard("✕", "사람 확인 요청", DANGER)
         self.kpi_stat = KpiCard("!", "응급 우선 처리", WARN)
         self.kpi_tat = KpiCard("◷", "평균 처리 시간", "#8B5CF6")
         for k in (self.kpi_total, self.kpi_pass, self.kpi_reject, self.kpi_stat, self.kpi_tat):
@@ -240,6 +242,18 @@ class MainWindow(QMainWindow):
         work = Card("현재 작업", None, self.state_label)
         self.step_bar = StepBar(STEPS)
         work.add(self.step_bar)
+        self.stat_box = QWidget()
+        stat_row = QHBoxLayout(self.stat_box)
+        stat_row.setContentsMargins(0, 0, 0, 0)
+        stat_label = label("🚑  응급 검체가 전달 칸에 있습니다")
+        stat_label.setStyleSheet(f"color:{DANGER}; font-weight:800;")
+        stat_row.addWidget(stat_label, 1)
+        stat_row.addWidget(button("가져감 ✓", "danger", self.controller.stat_taken))
+        self.stat_box.setObjectName("statBox")
+        self.stat_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        stat_row.setContentsMargins(12, 6, 6, 6)
+        self.stat_box.hide()
+        work.add(self.stat_box)
         side.addWidget(work)
 
         verdict = Card("최근 판정")
@@ -266,13 +280,18 @@ class MainWindow(QMainWindow):
         self.queue_list = queue.add(QListWidget(), 1)
         rack = Card("분류 거치대", "분석기 투입 대기", button("거치대 비움", None, self.clear_rack))
         self.rack_view = rack.add(RackView(TUBE_TYPES), 1)
-        reasons = Card("반려 사유", "오늘 누적")
-        self.reason_chart = reasons.add(BarChart(REASONS), 1)
+        review = Card("사람 확인 대기", "로봇이 1차 반려 → 최종 판단은 사람")
+        self.review_list = review.add(QListWidget(), 1)
+        actions = QHBoxLayout()
+        for text, decision, kind in (("재채혈 요청", "recollect", "danger"), ("재라벨·재투입", "resubmit", None),
+                                     ("정상 처리", "approve", "primary")):
+            actions.addWidget(button(text, kind, lambda _, d=decision: self.decide(d)))
+        review.body.addLayout(actions)
         logs = Card("실시간 로그")
         self.log_list = logs.add(QListWidget(), 1)
         bottom.addWidget(queue, 2)
+        bottom.addWidget(review, 3)
         bottom.addWidget(rack, 3)
-        bottom.addWidget(reasons, 3)
         bottom.addWidget(logs, 3)
         v.addLayout(bottom, 3)
         return w
@@ -337,9 +356,15 @@ class MainWindow(QMainWindow):
         for col in (0, 1, 2, 4, 5, 6, 8):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         row.addWidget(hist, 3)
-        req = Card("재채혈 요청", "반려된 튜브 → 병동에 자동 통보")
+        right = QVBoxLayout()
+        right.setSpacing(16)
+        reasons = Card("1차 반려 사유", "오늘 누적")
+        self.reason_chart = reasons.add(BarChart(REASONS), 1)
+        right.addWidget(reasons, 2)
+        req = Card("사람 판단 기록", "확인 대기 튜브에 대한 최종 결정 (decisions.csv)")
         self.request_list = req.add(QListWidget(), 1)
-        row.addWidget(req, 2)
+        right.addWidget(req, 3)
+        row.addLayout(right, 2)
         v.addLayout(row, 1)
         return w
 
@@ -600,7 +625,7 @@ class MainWindow(QMainWindow):
             self.add_log(f"{name} 카메라: {text}", "warn")
 
     def on_state(self, state):
-        color = {"운전 중": PRIMARY_DARK, "손 감지 정지": "#B45309", "오류": DANGER}.get(state, MUTED)
+        color = {"운전 중": PRIMARY_DARK, "손 감지 대기": "#B45309", "오류": DANGER}.get(state, MUTED)
         self.state_label.setText(state)
         self.state_label.setStyleSheet(f"font-size:13px; font-weight:700; color:{color};")
         running = self.controller.auto
@@ -611,7 +636,12 @@ class MainWindow(QMainWindow):
     def on_result(self, row):
         reject = row["result"] == "REJECT"
         color = DANGER if reject else TYPE_COLOR[row["result"]]
-        title = f"반려 · {row['reason']}" if reject else f"통과 → {TYPE_LABEL[row['result']]} 거치대"
+        if reject:
+            title = f"사람 확인 요청 · {row['reason']}"
+        elif row.get("place") == "stat":
+            title = f"통과 → 응급 전달 칸 ({TYPE_LABEL[row['result']]})"
+        else:
+            title = f"통과 → {TYPE_LABEL[row['result']]} 거치대"
         self.verdict_title.setText(title)
         self.verdict_title.setStyleSheet(f"font-size:20px; font-weight:800; color:{color};")
         self.verdict_detail.setText(row["detail"] + ("   ·   응급" if row["stat"] == "1" else ""))
@@ -621,7 +651,9 @@ class MainWindow(QMainWindow):
         for key, text in values.items():
             self.verdict_values[key].setText(text)
         if reject:
-            self.toast.show_message(f"재채혈 요청 — {row['patient']} ({row['ward']}) · {row['reason']}: {row['detail']}", "error")
+            self.toast.show_message(f"확인 대기 바구니 확인 — {row['patient']} ({row['ward']}) · {row['reason']}: {row['detail']}", "warn")
+        elif row.get("place") == "stat":
+            self.toast.show_message(f"🚑 응급 검체 전달 — {row['patient']} ({row['ward']}) · 바로 분석기로", "error")
         self.refresh_history()
         self.refresh_orders()
 
@@ -633,7 +665,7 @@ class MainWindow(QMainWindow):
         self.kpi_tat.value.setText(f"{s['tat']:.0f}초" if s["tat"] is not None else "-")
         rate = s["reject"] / s["total"] * 100 if s["total"] else 0
         self.kpi_total.hint.setText("  ".join(f"{t} {n}" for t, n in s["by_type"].items()))
-        self.kpi_reject.hint.setText(f"반려율 {rate:.0f}%")
+        self.kpi_reject.hint.setText(f"1차 반려율 {rate:.0f}% · 최종 판단은 사람")
         self.kpi_pass.hint.setText("종류별 거치대로 자동 분류")
         self.kpi_stat.hint.setText("대기열 맨 앞으로 끼워 처리")
         self.kpi_tat.hint.setText("접수대에 놓인 순간 → 분류 완료")
@@ -652,12 +684,13 @@ class MainWindow(QMainWindow):
             self.conn_robot.setText("로봇: 접속 대기 중 (robot.drl 실행)")
             self.conn_robot.setStyleSheet(f"font-size:15px; font-weight:700; color:{MUTED};")
         with st.lock:
-            hold, hands = st.hold, st.hands
+            blocked, hands = st.blocked(), st.hands
             waiting = {i: dict(s) for i, s in enumerate(st.slots) if s["occupied"] and not s["done"]}
         if not self.cfg["hand_check"]:
             self.pill_hand.set("손 감지 꺼짐", MUTED, "#EEF2F1")
-        elif hold:
-            self.pill_hand.set("손 감지 · 대기", "#B45309", WARN_SOFT)
+        elif blocked:
+            names = ", ".join(str(i + 1) for i in sorted(blocked))
+            self.pill_hand.set(f"손 감지 · {names}번 칸 회피", "#B45309", WARN_SOFT)
         else:
             self.pill_hand.set("작업 영역 안전", PRIMARY_DARK, MINT_SOFT)
         self.queue_list.clear()
@@ -674,6 +707,8 @@ class MainWindow(QMainWindow):
             text = f"{rank}.  접수대 {i + 1}번 칸   " + (f"#{s['code']}" if s["code"] else "라벨 확인 전")
             if s["busy"]:
                 text += "   · 처리 중"
+            elif i in blocked:
+                text += "   · 손 감지, 잠시 건너뜀"
             item = QListWidgetItem(("🚑 응급   " if s["stat"] else "") + text)
             if s["stat"]:
                 item.setBackground(QColor(DANGER_SOFT))
@@ -711,6 +746,38 @@ class MainWindow(QMainWindow):
     def clear_rack(self):
         self.controller.clear_rack()
         self.add_log("분류 거치대 비움", "info")
+
+    def refresh_review(self):
+        """사람 확인 대기 목록과 응급 전달 상태 표시"""
+        with self.station.lock:
+            items = list(self.station.review)
+            stat_waiting = self.station.stat_waiting
+        self.stat_box.setVisible(stat_waiting)
+        self.review_list.clear()
+        if not items:
+            self.review_list.addItem("확인할 튜브가 없습니다")
+        for row in items:
+            item = QListWidgetItem(f"⚠  #{row['order_id']}  {row['patient']} · {row['ward']}\n"
+                                   f"     {row['reason']} — {row['detail']}")
+            item.setBackground(QColor(WARN_SOFT))
+            self.review_list.addItem(item)
+        if items:
+            self.review_list.setCurrentRow(0)
+
+    def decide(self, decision):
+        with self.station.lock:
+            count = len(self.station.review)
+        row = self.review_list.currentRow()
+        if not count or row < 0:
+            self.toast.show_message("확인 대기 튜브를 먼저 선택하세요", "warn", 3)
+            return
+        target, status = self.controller.decide(row, decision)
+        hint = {"재채혈 요청": "병동에 재채혈 요청을 보냈습니다",
+                "재라벨 후 재투입": "라벨을 고쳐 접수대에 다시 올려 주세요",
+                "사람 확인 정상": "사람이 정상으로 확인 — 분석기로 직접 옮겨 주세요"}[status]
+        self.toast.show_message(f"#{target['order_id']} {target['patient']}: {hint}", "ok", 5)
+        self.refresh_history()
+        self.refresh_orders()
 
     def set_cfg(self, key, value):
         self.cfg[key] = value
@@ -850,24 +917,30 @@ class MainWindow(QMainWindow):
                 rows = list(csv.DictReader(f))[::-1][:300]
         t = self.history_table
         t.setRowCount(len(rows))
-        self.request_list.clear()
         for r, row in enumerate(rows):
             reject = row["result"] == "REJECT"
+            result = "확인 요청" if reject else ("응급 전달" if row.get("place") == "stat" else f"통과 · {row['result']}")
             cells = [QTableWidgetItem(row["time"][11:]), chip(f"#{row['order_id']}", "#10261F"), QTableWidgetItem(row["patient"]),
                      QTableWidgetItem(row["test"]), QTableWidgetItem(row["cap_type"]),
                      QTableWidgetItem(f"{row['fill_pct']}%" if row["fill_pct"] != "-" else "-"),
-                     chip("반려" if reject else f"통과 · {row['result']}", DANGER if reject else TYPE_COLOR.get(row["result"], PRIMARY)),
+                     chip(result, DANGER if reject else TYPE_COLOR.get(row["result"], PRIMARY)),
                      QTableWidgetItem(row["reason"] or "-"), QTableWidgetItem(row["tat_sec"])]
             for col, item in enumerate(cells):
                 t.setItem(r, col, item)
-            if reject:
-                item = QListWidgetItem(f"⚠  {row['time'][11:16]}   {row['patient']} · {row['ward']}\n"
-                                       f"     {row['reason']} — {row['detail']}\n"
-                                       f"     → 오더 #{row['order_id']} 재채혈 요청 전송")
-                item.setBackground(QColor(DANGER_SOFT))
-                self.request_list.addItem(item)
-        if not self.request_list.count():
-            self.request_list.addItem("재채혈 요청이 없습니다")
+        # 사람의 최종 판단 기록
+        self.request_list.clear()
+        decisions = []
+        if DECISION_FILE.exists():
+            with DECISION_FILE.open(encoding="utf-8-sig", newline="") as f:
+                decisions = list(csv.DictReader(f))[::-1][:100]
+        for d in decisions:
+            color = {"재채혈 요청": DANGER_SOFT, "재라벨 후 재투입": WARN_SOFT}.get(d["decision"], MINT_SOFT)
+            item = QListWidgetItem(f"{d['time'][11:16]}   #{d['order_id']} {d['patient']}\n"
+                                   f"     {d['reason']} → 사람 판단: {d['decision']}")
+            item.setBackground(QColor(color))
+            self.request_list.addItem(item)
+        if not decisions:
+            self.request_list.addItem("아직 사람 판단 기록이 없습니다")
 
     def closeEvent(self, event):
         self.controller.auto = False

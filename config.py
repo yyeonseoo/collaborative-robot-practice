@@ -80,8 +80,10 @@ POINTS = [
     ("OUT_FIRST", "분류 거치대 첫 칸 = EDTA 첫 칸 (꽂힌 높이)"),
     ("OUT_ROW_END", "분류 거치대 같은 줄 마지막 칸"),
     ("OUT_COL_END", "CIT 줄 첫 칸 (한 줄 방식이면 아무 위치나)"),
-    ("REJECT", "반려함 위 (놓는 높이)"),
+    ("REVIEW", "확인 대기 바구니 위 (놓는 높이)"),
+    ("STAT", "응급 전달 칸 (꽂힌 높이, 선택)"),
 ]
+OPTIONAL_POINTS = {"STAT"}   # 없으면 응급 검체도 일반 거치대로
 
 
 def _load(path, default):

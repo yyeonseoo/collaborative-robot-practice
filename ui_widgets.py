@@ -75,6 +75,8 @@ QHeaderView::section {{
 QListWidget {{ background: transparent; border: none; font-size: 13px; }}
 QScrollBar:horizontal {{ height: 0; }}
 QListWidget::item {{ border-radius: 10px; padding: 8px; margin: 2px 0; }}
+QListWidget::item:selected {{ background: {MINT_SOFT}; color: {TEXT}; border: 2px solid {PRIMARY}; }}
+#statBox {{ background: {DANGER_SOFT}; border-radius: 10px; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; }}
 QScrollBar::handle:vertical {{ background: #CFDDD8; border-radius: 4px; min-height: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}

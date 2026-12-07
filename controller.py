@@ -17,13 +17,19 @@ from PyQt6.QtGui import QImage
 
 import lis
 import vision
-from config import POINTS, ROOT, TUBE_TYPES, load_config, load_points, offset, out_pose, save_config, save_points, slot_pose
+from config import (OPTIONAL_POINTS, POINTS, ROOT, TUBE_TYPES, load_config, load_points, offset, out_pose,
+                    save_config, save_points, slot_pose)
 from rules import REASON_CODE, judge, next_slot
 from robot_link import RobotError
 
 HISTORY_FILE = ROOT / "history.csv"
+DECISION_FILE = ROOT / "decisions.csv"   # 확인 대기 튜브에 대한 사람의 최종 판단
 HISTORY_FIELDS = ["time", "order_id", "patient", "ward", "test", "need", "cap_type", "cap_z",
-                  "fill_pct", "result", "reason", "detail", "stat", "tat_sec"]
+                  "fill_pct", "result", "reason", "detail", "stat", "tat_sec", "place"]
+
+
+class SlotSkipped(Exception):
+    """칸에 손이 계속 있어서 이번에는 건너뜀"""
 STEPS = ["대기", "캡 검사", "집기", "검수", "분류"]
 RESULT_CODE = {"EDTA": 1, "SST": 2, "CIT": 3, "REJECT": 4}
 
@@ -62,19 +68,23 @@ class Station:
             self.empty_ref = vision.imread(ref_file)
         self.slots = [self._blank_slot() for _ in range(self.cfg["in_slots"])]
         self.hands = 0
-        self.last_hand = 0.0
+        self.slot_hand_time = [0.0] * self.cfg["in_slots"]   # 칸별로 손이 마지막으로 보인 시각
+        self.review = []                 # 사람 확인 대기 (반려 판정 튜브)
+        self.stat_waiting = False        # 응급 전달 칸에 튜브가 놓여 있음
 
     @staticmethod
     def _blank_slot():
         return {"occupied": False, "code": None, "stat": False, "since": None, "busy": False, "done": False}
 
-    @property
-    def hold(self):
-        return bool(self.cfg["hand_check"]) and (
-            self.hands > 0 or time.time() - self.last_hand < self.cfg["hand_clear_sec"])
+    def blocked(self):
+        """손이 있거나 방금까지 있었던 칸 번호들. 로봇은 이 칸만 피하고 다른 칸은 계속 작업."""
+        if not self.cfg["hand_check"]:
+            return set()
+        now = time.time()
+        return {i for i, t in enumerate(self.slot_hand_time) if now - t < self.cfg["hand_clear_sec"]}
 
     def missing_points(self):
-        return [label for name, label in POINTS if name not in self.points]
+        return [label for name, label in POINTS if name not in self.points and name not in OPTIONAL_POINTS]
 
 
 # ── 카메라 ────────────────────────────────────────────
@@ -148,10 +158,16 @@ class CameraWorker(QThread):
         hands = self.hand_detector.detect(img) if (self.hand_detector and cfg["hand_check"]) else []
         rects = vision.slot_rects(cfg)
         orders = None
+        now = time.time()
         with st.lock:
             st.hands = len(hands)
-            if hands:
-                st.last_hand = time.time()
+            # 손 랜드마크가 들어간 칸 + 양옆 칸을 막음 (팔이 지나가는 길 확보)
+            for hand in hands:
+                for i, (x, y, w, h) in enumerate(rects):
+                    if any(x - 30 <= px <= x + w + 30 and y - 60 <= py <= y + h + 30 for px, py in hand):
+                        for j in (i - 1, i, i + 1):
+                            if 0 <= j < len(st.slot_hand_time):
+                                st.slot_hand_time[j] = now
             for i, slot in enumerate(st.slots):
                 # 5프레임 연속으로 같은 상태여야 바뀜 (깜빡임 방지)
                 self.counts[i] = self.counts[i] + 1 if occupied[i] != slot["occupied"] else 0
@@ -169,8 +185,8 @@ class CameraWorker(QThread):
                         slot["code"] = code
                         slot["stat"] = orders.get(code, {}).get("stat") == "1"
             slots = [dict(s) for s in st.slots]
-            hold = st.hold
-        return vision.draw_reception(img, cfg, slots, hands, hold)
+            blocked = st.blocked()
+        return vision.draw_reception(img, cfg, slots, hands, blocked)
 
 
 # ── 자동 운전 ─────────────────────────────────────────
@@ -180,8 +196,9 @@ class Controller(QThread):
     step = pyqtSignal(int)              # STEPS 인덱스
     result = pyqtSignal(dict)           # 판정 1건
     stats = pyqtSignal(dict)
-    state = pyqtSignal(str)             # 대기 / 운전 중 / 손 감지 정지 / 정지 / 오류
+    state = pyqtSignal(str)             # 대기 / 운전 중 / 손 감지 대기 / 정지 / 오류
     alert = pyqtSignal(str)
+    review = pyqtSignal()               # 사람 확인 대기 목록 / 응급 전달 상태가 바뀜
 
     def __init__(self, station, link, modbus):
         super().__init__()
@@ -243,16 +260,19 @@ class Controller(QThread):
                 continue
             st = self.station
             with st.lock:
-                hold = st.hold
+                blocked = st.blocked()
                 waiting = {i: s for i, s in enumerate(st.slots) if s["occupied"] and not s["done"] and not s["busy"]}
-            now_state = "손 감지 정지" if hold else "운전 중"
+            # 손이 있는 칸만 빼고 나머지 칸은 계속 작업 (전부 막혔을 때만 대기)
+            ready = {i: s for i, s in waiting.items() if i not in blocked}
+            hold = bool(waiting) and not ready
+            now_state = "손 감지 대기" if hold else "운전 중"
             if now_state != last_state:
                 self.state.emit(now_state)
                 if hold:
-                    self.log.emit("접수대에 손 감지 → 로봇 대기", "warn")
+                    self.log.emit("모든 대기 칸에 손 감지 → 로봇 대기", "warn")
                 last_state = now_state
             self.modbus.write(queue=len(waiting), robot_state=2 if hold else 0)
-            if hold or not waiting:
+            if not ready:
                 continue
             full = [t for t, n in self.rack.items() if n >= st.cfg["out_cols"]]
             if full:
@@ -261,11 +281,16 @@ class Controller(QThread):
                 self.alert.emit(f"{', '.join(full)} 분류 거치대가 가득 찼습니다. 비운 뒤 '거치대 비움'을 누르세요")
                 speak("분류 거치대가 가득 찼습니다")
                 continue
-            slot = next_slot(waiting)
+            slot = next_slot(ready)
             try:
                 self.modbus.write(robot_state=1)
                 self.cycle(slot)
                 self.modbus.write(robot_state=0)
+            except SlotSkipped:
+                with st.lock:
+                    st.slots[slot]["busy"] = False
+                self.link.movej(st.points["HOME"]["j"], st.cfg["vel"], st.cfg["acc"])
+                self.step.emit(0)
             except RobotError as error:
                 self.auto = False
                 with st.lock:
@@ -297,10 +322,12 @@ class Controller(QThread):
         self.link.movel(above, v, a)
         cap_z = None
         if cfg["cap_check"] and cfg.get("cap_ref_z") is not None:
+            self.wait_clear(i)
             cap_z = self.measure_cap(grip_pose)
             self.log.emit(f"캡 높이 {cap_z:.1f}mm" if cap_z is not None else "캡에 닿지 않음", "info")
 
         self.step.emit(2)
+        self.wait_clear(i)
         self.link.movel(grip_pose, av, aa)
         self.link.grip()
         self.link.movel(above, v, a)
@@ -318,25 +345,50 @@ class Controller(QThread):
         dest, reason, detail = judge(obs, order, cfg)
 
         self.step.emit(4)
+        stat = info["stat"] or (order or {}).get("stat") == "1"
         if dest == "REJECT":
-            target = P["REJECT"]["x"]
+            # 로봇이 버리지 않고 사람 앞 '확인 대기 바구니'에 둠 → 최종 판단은 사람
+            place = "review"
+            target = P["REVIEW"]["x"]
             self.link.movel(offset(target, 60), v, a)
             self.link.movel(target, av, aa)
             self.link.release()
             self.link.movel(offset(target, 60), v, a)
+        elif stat and "STAT" in P and not st.stat_waiting:
+            # 응급 정상 검체는 거치대 대신 사람에게 바로 전달
+            place = "stat"
+            self.insert(P["STAT"]["x"])
+            st.stat_waiting = True
         else:
-            col = self.rack[dest]
-            target = out_pose(P, cfg, dest, col)
-            self.link.movel(offset(target, cfg["lift_mm"]), v, a)
-            self.link.movel(offset(target, cfg["insert_mm"]), av, aa)
-            self.link.movel(target, av, aa)
-            self.link.release()
-            self.link.movel(offset(target, cfg["lift_mm"]), v, a)
+            place = "rack"
+            self.insert(out_pose(P, cfg, dest, self.rack[dest]))
             self.rack[dest] += 1
         self.link.movej(P["HOME"]["j"], v, a)
         self.step.emit(0)
 
-        self.record(info, order, obs, dest, reason, detail)
+        self.record(info, order, obs, dest, reason, detail, place)
+
+    def insert(self, target):
+        """위에서 내려와 구멍에 꽂고 놓기"""
+        cfg = self.station.cfg
+        self.link.movel(offset(target, cfg["lift_mm"]), cfg["vel"], cfg["acc"])
+        self.link.movel(offset(target, cfg["insert_mm"]), cfg["approach_vel"], cfg["approach_acc"])
+        self.link.movel(target, cfg["approach_vel"], cfg["approach_acc"])
+        self.link.release()
+        self.link.movel(offset(target, cfg["lift_mm"]), cfg["vel"], cfg["acc"])
+
+    def wait_clear(self, i, timeout=10):
+        """내려가기 직전에 그 칸에 손이 있으면 위에서 기다림. 계속 있으면 이 칸은 나중에."""
+        deadline = time.time() + timeout
+        warned = False
+        while i in self.station.blocked():
+            if not warned:
+                self.log.emit(f"{i + 1}번 칸에 손 감지 → 위에서 대기", "warn")
+                warned = True
+            if time.time() > deadline:
+                self.log.emit(f"{i + 1}번 칸은 나중에 처리하고 다른 칸부터", "warn")
+                raise SlotSkipped()
+            time.sleep(0.2)
 
     def measure_cap(self, grip_pose):
         cfg = self.station.cfg
@@ -364,7 +416,7 @@ class Controller(QThread):
         return vision.vote(results)
 
     # ── 기록 ──
-    def record(self, info, order, obs, dest, reason, detail):
+    def record(self, info, order, obs, dest, reason, detail, place="rack"):
         now = datetime.now()
         tat = time.time() - info["since"] if info["since"] else 0
         stat = info["stat"] or (order or {}).get("stat") == "1"
@@ -379,7 +431,7 @@ class Controller(QThread):
             "cap_z": f"{obs['cap_z']:.1f}" if obs.get("cap_z") is not None else "-",
             "fill_pct": f"{obs['fill_pct']:.0f}" if obs.get("fill_pct") is not None else "-",
             "result": dest, "reason": reason or "", "detail": detail,
-            "stat": "1" if stat else "0", "tat_sec": f"{tat:.0f}",
+            "stat": "1" if stat else "0", "tat_sec": f"{tat:.0f}", "place": place,
         }
         new = not HISTORY_FILE.exists()
         with HISTORY_FILE.open("a", encoding="utf-8-sig", newline="") as f:
@@ -388,7 +440,10 @@ class Controller(QThread):
                 writer.writeheader()
             writer.writerow(row)
         if order:
-            lis.set_status(order["order_id"], "접수 완료" if dest != "REJECT" else f"반려: {reason}")
+            lis.set_status(order["order_id"], "접수 완료" if dest != "REJECT" else f"확인 대기: {reason}")
+        if place == "review":
+            with self.station.lock:
+                self.station.review.append(row)
 
         self._count(row)
         self.modbus.write(
@@ -396,15 +451,45 @@ class Controller(QThread):
             cit=self.counts["CIT"], reject=self.counts["REJECT"], stat=self.counts["stat"],
             last_result=RESULT_CODE[dest], last_reason=REASON_CODE.get(reason, 0),
             cap_z=(obs["cap_z"] * 10) if obs.get("cap_z") is not None else 0,
-            fill=(obs["fill_pct"] * 10) if obs.get("fill_pct") is not None else 0)
-        if dest == "REJECT":
-            self.log.emit(f"반려 — {reason}: {detail}", "error")
-            speak(f"{reason.split('/')[0]}, 반려합니다")
+            fill=(obs["fill_pct"] * 10) if obs.get("fill_pct") is not None else 0,
+            review=len(self.station.review), stat_waiting=int(self.station.stat_waiting))
+        if place == "review":
+            self.log.emit(f"사람 확인 요청 — {reason}: {detail}", "error")
+            speak(f"{reason.split('/')[0]}, 확인이 필요합니다")
+        elif place == "stat":
+            self.log.emit("응급 검체 검수 통과 → 응급 전달 칸", "warn")
+            speak("응급 검체를 전달합니다")
         else:
             self.log.emit(f"검수 통과 → {dest} 거치대", "ok")
             speak("검수 통과")
         self.result.emit(row)
+        self.review.emit()
         self._emit_stats()
+
+    # ── 사람의 결정 (UI 버튼) ──
+    def decide(self, index, decision):
+        """확인 대기 튜브에 대한 사람의 최종 판단을 기록"""
+        with self.station.lock:
+            row = self.station.review.pop(index)
+        status = {"recollect": "재채혈 요청", "resubmit": "재라벨 후 재투입", "approve": "사람 확인 정상"}[decision]
+        new = not DECISION_FILE.exists()
+        with DECISION_FILE.open("a", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            if new:
+                writer.writerow(["time", "order_id", "patient", "reason", "decision"])
+            writer.writerow([datetime.now().strftime("%Y-%m-%d %H:%M:%S"), row["order_id"], row["patient"], row["reason"], status])
+        if row["order_id"] != "-":
+            lis.set_status(row["order_id"], status)
+        self.log.emit(f"사람 판단: #{row['order_id']} {row['patient']} → {status}", "ok")
+        self.modbus.write(review=len(self.station.review))
+        self.review.emit()
+        return row, status
+
+    def stat_taken(self):
+        self.station.stat_waiting = False
+        self.log.emit("응급 검체를 사람이 가져감", "ok")
+        self.modbus.write(stat_waiting=0)
+        self.review.emit()
 
     def _count(self, row):
         self.counts["total"] += 1
@@ -462,8 +547,8 @@ class Controller(QThread):
     def test_out(self, tube_type, col):
         self.go_point(out_pose(self.station.points, self.station.cfg, tube_type, col))
 
-    def test_reject(self):
-        self.go_point(self.station.points["REJECT"]["x"])
+    def test_review(self):
+        self.go_point(self.station.points["REVIEW"]["x"])
 
     def test_pick_show(self, i):
         """i번 칸 튜브를 집어 부스에서 판정만 하고 다시 제자리에 꽂기 (분류하지 않음)"""

@@ -77,6 +77,21 @@ def test_liquid():
     assert 45 < vision.fill_pct(half, c)[0] < 55
 
 
+def test_hand_avoid():
+    """손이 있는 칸만 막히고, 시간이 지나면 풀림"""
+    import time
+    from controller import Station
+    st = Station()
+    st.cfg.update(hand_check=True, hand_clear_sec=1.0)
+    st.slot_hand_time = [0.0, time.time(), 0.0]
+    assert st.blocked() == {1}
+    st.slot_hand_time[1] = time.time() - 2
+    assert st.blocked() == set()
+    st.cfg["hand_check"] = False
+    st.slot_hand_time = [time.time()] * 3
+    assert st.blocked() == set()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

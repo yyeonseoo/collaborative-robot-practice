@@ -202,12 +202,14 @@ class HandDetector:
         return [[(int(p.x * w), int(p.y * h)) for p in hand] for hand in result.hand_landmarks]
 
 
-def draw_reception(img, cfg, slots, hands, hold):
-    """slots: [{"occupied", "code", "stat", "busy"}]"""
+def draw_reception(img, cfg, slots, hands, blocked):
+    """slots: [{"occupied", "code", "stat", "busy"}], blocked: 손 때문에 피하는 칸 번호"""
     out = img.copy()
     for i, (rect, s) in enumerate(zip(slot_rects(cfg), slots)):
         x, y, w, h = rect
-        if s["busy"]:
+        if i in blocked:
+            color, text = RED, "HAND - AVOID"
+        elif s["busy"]:
             color, text = AMBER, "PICKING"
         elif not s["occupied"]:
             color, text = (180, 180, 180), "EMPTY"
@@ -222,9 +224,11 @@ def draw_reception(img, cfg, slots, hands, hold):
             cv2.circle(out, p, 4, RED, -1)
         xs, ys = zip(*hand)
         cv2.rectangle(out, (min(xs) - 10, min(ys) - 10), (max(xs) + 10, max(ys) + 10), RED, 2)
-    if hold:
+    if blocked:
+        names = ", ".join(str(i + 1) for i in sorted(blocked))
         cv2.rectangle(out, (0, 0), (out.shape[1], 54), RED, -1)
-        cv2.putText(out, "HAND DETECTED - ROBOT HOLD", (18, 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, WHITE, 2, cv2.LINE_AA)
+        cv2.putText(out, f"HAND DETECTED - AVOIDING SLOT {names}", (18, 38),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, WHITE, 2, cv2.LINE_AA)
     return out
 
 

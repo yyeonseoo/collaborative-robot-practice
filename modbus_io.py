@@ -6,6 +6,7 @@ Holding Register 주소 (외부 Modbus 툴로 읽을 수 있음)
   7 마지막 반려 사유 코드 (rules.REASON_CODE)
   8 대기 튜브 수   9 로봇 상태(0 대기, 1 작업 중, 2 손 감지 정지, 3 오류)
   10 마지막 캡 Z x10   11 마지막 채혈량 % x10
+  12 사람 확인 대기 수 13 응급 전달 칸에 튜브 있음(1)
 """
 
 import asyncio
@@ -16,7 +17,7 @@ from pymodbus.client import ModbusTcpClient
 from pymodbus.server import StartAsyncTcpServer
 from pymodbus.simulator import DataType, SimData, SimDevice
 
-REGISTERS = 12
+REGISTERS = 14
 
 
 class ModbusIO:
@@ -56,4 +57,4 @@ class ModbusIO:
 
 FIELDS = {"total": 0, "edta": 1, "sst": 2, "cit": 3, "reject": 4, "stat": 5,
           "last_result": 6, "last_reason": 7, "queue": 8, "robot_state": 9,
-          "cap_z": 10, "fill": 11}
+          "cap_z": 10, "fill": 11, "review": 12, "stat_waiting": 13}
