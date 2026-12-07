@@ -87,7 +87,7 @@ def make_label(order, style="qr", qr_mm=12):
         x = round(1.5 * MM)
     else:
         code = barcode_image(order["order_id"])
-        w, h = round(28 * MM), code.height + round(3 * MM)
+        w, h = code.width + round(26 * MM), code.height + round(3 * MM)   # 튜브 둘레(약 53mm) 안에 들어가는 폭
         label = Image.new("L", (w, h), 255)
         label.paste(code, (round(1 * MM), round(1.5 * MM)))
         y = round(3 * MM)
@@ -133,6 +133,64 @@ def make_test_sheet(path):
         draw.text((2, 2), f"{module}mm", font=_font(5), fill=0)
         labels.append(img)
     return make_sheet(labels, path)
+
+
+# 시연 시나리오: (오더 번호 또는 None, 붙일 튜브의 캡 스티커 색, 장면 설명)
+DEMO = [
+    ("1001", "보라", "정상 → 보라 줄로 분류"),
+    ("1005", "하늘", "응급 → 나중에 올려도 먼저 처리, 응급 전달 칸"),
+    ("1002", "보라", "스티커 불일치 (응고검사인데 보라) → 사람 확인"),
+    ("1004", "노랑", "캡을 빼고 올림 → 캡 없음 → 사람 확인"),
+    ("1006", "노랑", "정상 → 노랑 줄로 분류"),
+    ("1003", "하늘", "정상 → 하늘 줄로 분류 (예비)"),
+    (None, "노랑", "라벨을 붙이지 않음 → 라벨 누락 → 사람 확인"),
+]
+
+
+def make_demo_sheet(path, copies=2):
+    """내일 바로 인쇄할 시연용 한 장: 시나리오 표 + 라벨(예비 포함) + 인쇄 크기 확인 눈금"""
+    from lis import load_orders
+    orders = load_orders()
+    page = Image.new("L", A4, 255)
+    draw = ImageDraw.Draw(page)
+    m = round(12 * MM)
+    y = m
+    draw.text((m, y), "PreLab QC 시연용 바코드 라벨", font=_font(16), fill=0)
+    y += round(9 * MM)
+    draw.text((m, y), "반드시 '실제 크기(100%)'로 인쇄  ·  아래 막대가 정확히 50mm인지 자로 확인", font=_font(9), fill=0)
+    y += round(6 * MM)
+    draw.rectangle([m, y, m + round(50 * MM), y + round(2 * MM)], fill=0)
+    draw.text((m + round(52 * MM), y - round(1 * MM)), "← 50mm", font=_font(8), fill=0)
+    y += round(7 * MM)
+
+    # 시나리오 표
+    draw.text((m, y), "붙이는 법: 라벨을 튜브 길이 방향(세로)으로, 캡 바로 아래부터 붙입니다. 캡 윗면에는 색 스티커.", font=_font(8), fill=0)
+    y += round(7 * MM)
+    for i, (oid, color, scene) in enumerate(DEMO, start=1):
+        who = f"#{oid} {orders[oid]['patient']}" if oid in orders else "라벨 없음"
+        draw.text((m, y), f"{i}.  {who:<12}   →  {color} 스티커 튜브   :  {scene}", font=_font(9), fill=0)
+        y += round(6 * MM)
+    y += round(5 * MM)
+    draw.line([m, y, A4[0] - m, y], fill=160, width=3)
+    y += round(6 * MM)
+
+    # 라벨 (번호를 위에 적어 어느 시나리오용인지 표시)
+    x, row_h, gap = m, 0, round(5 * MM)
+    for i, (oid, color, _) in enumerate(DEMO, start=1):
+        if oid not in orders:
+            continue
+        for _ in range(copies):
+            label = make_label(orders[oid], "barcode")
+            if x + label.width > A4[0] - m:
+                x, y, row_h = m, y + row_h + gap, 0
+            draw.text((x, y), f"{i}번 · {color}", font=_font(8), fill=0)
+            page.paste(label, (x, y + round(5 * MM)))
+            x += label.width + gap
+            row_h = max(row_h, label.height + round(5 * MM))
+    page.save(path, dpi=(DPI, DPI))
+    pdf = path.with_suffix(".pdf")
+    page.convert("RGB").save(pdf, resolution=DPI)  # PDF는 실제 크기 정보가 들어가 인쇄가 정확함
+    return path, pdf
 
 
 if __name__ == "__main__":
