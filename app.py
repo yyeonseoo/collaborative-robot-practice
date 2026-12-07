@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
 
         opts = Card("3. 검사 옵션", "현장에서 불안정한 기능은 꺼도 시연이 계속됩니다")
         for key, text in (("hand_check", "손 감지 시 로봇 대기"), ("cap_check", "캡 체결 검사 (순응제어)"),
-                          ("fill_check", "채혈량 검사 (Citrate)"), ("speech", "음성 안내")):
+                          ("fill_check", "채혈량 검사 (하늘 튜브, 이번엔 사용 안 함)"), ("speech", "음성 안내")):
             box = QCheckBox(text)
             box.setChecked(bool(self.cfg[key]))
             box.toggled.connect(lambda on, key=key: self.set_cfg(key, on))
@@ -483,7 +483,7 @@ class MainWindow(QMainWindow):
             grid.addWidget(button("이동", None, lambda _, n=name: self.move_to_point(n)), r, 3)
         pts.body.addLayout(grid)
         pts.add(label("• 접수대·분류 거치대는 양 끝만 저장하면 사이 칸은 자동 계산됩니다.\n"
-                      "• 분류 거치대: 줄 = 튜브 종류(위에서부터 EDTA, SST, CIT), 칸 수는 ① 연결 탭에서 설정.\n"
+                      "• 분류 랙: 줄마다 캡 스티커 색 하나 (보라 → 노랑 → 하늘 순서). 칸 수는 ① 연결 탭에서 설정.\n"
                       "• 직접교시가 프로그램 실행 중 안 되면: 프로그램 정지 → 손으로 이동 → 다시 실행 → '저장'.",
                       "muted", wrap=True))
         pts.body.addStretch()
@@ -522,7 +522,8 @@ class MainWindow(QMainWindow):
         test.add(button("그 칸 튜브 집기 → 부스 판정 → 제자리", None,
                         lambda: c.submit("집기·판정 테스트", lambda: c.test_pick_show(self.t_slot.value() - 1))))
         self.t_type = QComboBox()
-        self.t_type.addItems(TUBE_TYPES)
+        for t in TUBE_TYPES:
+            self.t_type.addItem(TYPE_LABEL[t], t)
         self.t_col = QSpinBox()
         self.t_col.setRange(1, 12)
         r = QHBoxLayout()
@@ -531,7 +532,7 @@ class MainWindow(QMainWindow):
         r.addWidget(self.t_col)
         test.body.addLayout(r)
         test.add(button("그 분류 칸 위치로", None,
-                        lambda: c.submit("분류 칸 확인", lambda: c.test_out(self.t_type.currentText(), self.t_col.value() - 1))))
+                        lambda: c.submit("분류 칸 확인", lambda: c.test_out(self.t_type.currentData(), self.t_col.value() - 1))))
         test.add(button("위로 50mm", None, lambda: c.submit("위로", c.lift_up)))
         test.add(button("캡 기준 높이 측정 (1번 칸 정상 튜브)", "primary", lambda: c.submit("캡 기준 측정", c.calibrate_cap)))
         self.cap_ref_label = test.add(label("", "muted"))
@@ -585,7 +586,7 @@ class MainWindow(QMainWindow):
         learn = Card("기준 저장", "부스에 튜브를 든 상태(또는 손으로 대고)에서 누르세요")
         r = QHBoxLayout()
         for t in TUBE_TYPES:
-            b = button(f"{t} 색 학습", None, lambda _, t=t: self.learn_color(t))
+            b = button(f"{TYPE_LABEL[t].split()[0]} 스티커 학습", None, lambda _, t=t: self.learn_color(t))
             b.setStyleSheet(f"border:2px solid {TYPE_COLOR[t]};")
             r.addWidget(b)
         learn.body.addLayout(r)
@@ -664,7 +665,7 @@ class MainWindow(QMainWindow):
         self.kpi_stat.value.setText(str(s["stat"]))
         self.kpi_tat.value.setText(f"{s['tat']:.0f}초" if s["tat"] is not None else "-")
         rate = s["reject"] / s["total"] * 100 if s["total"] else 0
-        self.kpi_total.hint.setText("  ".join(f"{t} {n}" for t, n in s["by_type"].items()))
+        self.kpi_total.hint.setText("  ".join(f"{TYPE_LABEL[t].split()[0]} {n}" for t, n in s["by_type"].items()))
         self.kpi_reject.hint.setText(f"1차 반려율 {rate:.0f}% · 최종 판단은 사람")
         self.kpi_pass.hint.setText("종류별 거치대로 자동 분류")
         self.kpi_stat.hint.setText("대기열 맨 앞으로 끼워 처리")

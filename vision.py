@@ -145,7 +145,8 @@ def draw_booth(img, cfg, result):
     cap = result.get("cap_type")
     color = TYPE_BGR.get(cap, RED)
     cv2.rectangle(out, (x, y), (x + w, y + h), color, 3)
-    _tag(out, f"CAP {cap or '?'}", (x, y - 8), color)
+    name = {"EDTA": "PURPLE", "SST": "YELLOW", "CIT": "SKY BLUE"}.get(cap, "?")
+    _tag(out, f"CAP {name}", (x, y - 8), color)
 
     x, y, w, h = cfg["roi_label"]
     code = result.get("code")

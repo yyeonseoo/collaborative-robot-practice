@@ -12,8 +12,9 @@ ROOT = Path(__file__).resolve().parent
 CONFIG_FILE = ROOT / "config.json"
 POINTS_FILE = ROOT / "points.json"
 
-TUBE_TYPES = ["EDTA", "SST", "CIT"]          # 분류 거치대 줄 순서
-TUBE_NAME = {"EDTA": "EDTA(보라)", "SST": "SST(노랑)", "CIT": "Citrate(하늘)"}
+TUBE_TYPES = ["EDTA", "SST", "CIT"]          # 분류 거치대 줄 순서 (내부 코드명)
+# 화면·안내에는 색 이름만 씀 (보라=혈액 수치용, 노랑=생화학용, 하늘=응고검사용)
+TUBE_NAME = {"EDTA": "보라 튜브", "SST": "노랑 튜브", "CIT": "하늘 튜브"}
 
 DEFAULTS = {
     "socket_port": 20000,          # 로봇(DRL)이 접속하는 PC 포트
@@ -44,8 +45,8 @@ DEFAULTS = {
     "cap_ref_z": None,             # 정상 튜브 캡 윗면 Z (티칭 탭에서 측정)
     "cap_tol_mm": 5,               # 기준보다 이만큼 낮으면 캡 없음/덜 닫힘
 
-    # 채혈량 검사 (Citrate만)
-    "fill_check": True,
+    # 채혈량 검사 (하늘 튜브만) — 이번 시연에서는 사용 안 함
+    "fill_check": False,
     "fill_min_pct": 90,
 
     # 검수 부스 ROI [x, y, w, h] (비전 보정 탭에서 조정)
@@ -77,9 +78,9 @@ POINTS = [
     ("IN_1", "접수대 1번 칸 (잡는 높이)"),
     ("IN_LAST", "접수대 마지막 칸 (잡는 높이)"),
     ("BOOTH", "검수 부스 (카메라 앞)"),
-    ("OUT_FIRST", "분류 거치대 첫 칸 = EDTA 첫 칸 (꽂힌 높이)"),
-    ("OUT_ROW_END", "분류 거치대 같은 줄 마지막 칸"),
-    ("OUT_COL_END", "CIT 줄 첫 칸 (한 줄 방식이면 아무 위치나)"),
+    ("OUT_FIRST", "분류 랙 보라 줄 첫 칸 (꽂힌 높이)"),
+    ("OUT_ROW_END", "분류 랙 보라 줄 마지막 칸"),
+    ("OUT_COL_END", "분류 랙 하늘 줄 첫 칸 (한 줄 방식이면 아무 위치나)"),
     ("REVIEW", "확인 대기 바구니 위 (놓는 높이)"),
     ("STAT", "응급 전달 칸 (꽂힌 높이, 선택)"),
 ]

@@ -17,7 +17,7 @@ from PyQt6.QtGui import QImage
 
 import lis
 import vision
-from config import (OPTIONAL_POINTS, POINTS, ROOT, TUBE_TYPES, load_config, load_points, offset, out_pose,
+from config import (OPTIONAL_POINTS, POINTS, ROOT, TUBE_NAME, TUBE_TYPES, load_config, load_points, offset, out_pose,
                     save_config, save_points, slot_pose)
 from rules import REASON_CODE, judge, next_slot
 from robot_link import RobotError
@@ -278,7 +278,8 @@ class Controller(QThread):
             if full:
                 self.auto = False
                 self.state.emit("정지")
-                self.alert.emit(f"{', '.join(full)} 분류 거치대가 가득 찼습니다. 비운 뒤 '거치대 비움'을 누르세요")
+                names = ", ".join(TUBE_NAME[t] for t in full)
+                self.alert.emit(f"{names} 줄이 가득 찼습니다. 비운 뒤 '거치대 비움'을 누르세요")
                 speak("분류 거치대가 가득 찼습니다")
                 continue
             slot = next_slot(ready)

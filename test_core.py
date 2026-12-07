@@ -8,7 +8,7 @@ import vision
 from config import DEFAULTS, out_pose, slot_pose
 from rules import judge, next_slot
 
-cfg = dict(DEFAULTS, cap_ref_z=150.0)
+cfg = dict(DEFAULTS, cap_ref_z=150.0, fill_check=True)
 order = lambda test, oid="1001": {"order_id": oid, "test": test, "stat": "0"}
 
 
