@@ -1,0 +1,196 @@
+{
+  "socket_port": 20000,
+  "modbus_port": 502,
+  "speech": true,
+  "camera_reception": 0,
+  "camera_booth": 4,
+  "reception_size": [
+    1280,
+    720
+  ],
+  "booth_size": [
+    1920,
+    1080
+  ],
+  "booth_exposure": 50,
+  "booth_wb": 0,
+  "reception_exposure": 0,
+  "reception_wb": 0,
+  "vel": 40,
+  "acc": 40,
+  "approach_vel": 20,
+  "approach_acc": 20,
+  "in_rows": 4,
+  "in_cols": 6,
+  "in_col_step": 1,
+  "in_row_step": 1,
+  "out_cols": 8,
+  "out_layout": "rows",
+  "lift_mm": 120,
+  "insert_mm": 30,
+  "cap_check": true,
+  "probe_start_mm": 40,
+  "probe_depth_mm": 45,
+  "cap_ref_z": null,
+  "cap_tol_mm": 5,
+  "fill_check": false,
+  "fill_min_pct": 90,
+  "roi_cap": [
+    840,
+    135,
+    240,
+    180
+  ],
+  "roi_label": [
+    720,
+    345,
+    480,
+    495
+  ],
+  "roi_liquid": [
+    915,
+    345,
+    90,
+    570
+  ],
+  "liquid_full_row": null,
+  "roi_size": [
+    1920,
+    1080
+  ],
+  "booth_frames": 5,
+  "scan_rotate": true,
+  "scan_step_deg": 10,
+  "scan_max_deg": 90,
+  "scan_vel": 30,
+  "scan_acc": 100,
+  "hsv": {
+    "EDTA": [
+      [
+        40,
+        70,
+        50
+      ],
+      [
+        85,
+        255,
+        255
+      ]
+    ],
+    "SST": [
+      [
+        18,
+        80,
+        80
+      ],
+      [
+        35,
+        255,
+        255
+      ]
+    ],
+    "CIT": [
+      [
+        95,
+        80,
+        50
+      ],
+      [
+        130,
+        255,
+        255
+      ]
+    ]
+  },
+  "cap_min_ratio": 0.15,
+  "rack_min_pct": 50,
+  "liquid_hsv": [
+    [
+      [
+        0,
+        90,
+        40
+      ],
+      [
+        10,
+        255,
+        255
+      ]
+    ],
+    [
+      [
+        165,
+        90,
+        40
+      ],
+      [
+        179,
+        255,
+        255
+      ]
+    ]
+  ],
+  "rack_corners": [
+    [
+      550,
+      72
+    ],
+    [
+      556,
+      373
+    ],
+    [
+      352,
+      380
+    ],
+    [
+      364,
+      71
+    ]
+  ],
+  "rack_birdeye": true,
+  "rack_hsv": {
+    "EDTA": [
+      [
+        66,
+        65,
+        42
+      ],
+      [
+        90,
+        255,
+        255
+      ]
+    ],
+    "SST": [
+      [
+        15,
+        114,
+        70
+      ],
+      [
+        39,
+        255,
+        255
+      ]
+    ],
+    "CIT": [
+      [
+        95,
+        73,
+        68
+      ],
+      [
+        119,
+        255,
+        255
+      ]
+    ]
+  },
+  "hand_check": true,
+  "hand_clear_sec": 1.0,
+  "slot_diff_thr": 18,
+  "scan_frames": 2,
+  "frame_width": 1280,
+  "frame_height": 720
+}

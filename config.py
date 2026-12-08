@@ -24,8 +24,14 @@ DEFAULTS = {
     # 카메라: 숫자는 웹캠 번호, 문자열은 이미지 파일 경로(로봇 없이 테스트할 때)
     "camera_reception": 0,         # 접수대 정면 카메라 (칸 점유, 라벨 미리 읽기, 손 감지)
     "camera_booth": 1,             # 검수 부스 카메라 (캡 색, 라벨, 채혈량)
-    "frame_width": 1280,
-    "frame_height": 720,
+    # 카메라 해상도 [너비, 높이] (카메라가 지원하는 값이어야 함, 큰 해상도는 MJPG로 받음)
+    "reception_size": [1280, 720], # C270 최대
+    "booth_size": [1920, 1080],    # 바코드를 크게 보도록 높임 (카메라 최대 4208x3120, 클수록 느려짐)
+    # 노출·화이트밸런스 고정 (0이면 자동). 노출 단위 0.1ms (80 = 8ms), 화이트밸런스 단위 K
+    "booth_exposure": 80,
+    "booth_wb": 4600,
+    "reception_exposure": 0,
+    "reception_wb": 0,
 
     # 로봇 속도
     "vel": 40, "acc": 40,
@@ -58,14 +64,16 @@ DEFAULTS = {
     "roi_label": [480, 230, 320, 330],
     "roi_liquid": [610, 230, 60, 380],
     "liquid_full_row": None,       # 가득 찬 튜브의 액면 위치 (ROI 안 y)
+    "roi_size": [1280, 720],       # 위 ROI들이 기준으로 한 부스 영상 크기 (해상도를 바꾸면 자동 환산)
     "booth_frames": 5,             # 판정에 쓰는 프레임 수 (다수결)
 
-    # 라벨이 카메라 반대편을 보고 있을 때: 손목(6번 관절)을 돌려 가며 바코드를 찾음
+    # 라벨이 카메라 반대편을 보고 있을 때: 손목(6번 관절)을 천천히 돌리며 바코드를 찾고, 보이면 멈춤
+    # 작은 각도 명령을 쉬지 않고 이어 보내 거의 연속 회전 (로봇 프로그램 변경 없음)
     "scan_rotate": True,
-    "scan_step_deg": 30,           # 한 번에 돌리는 각도
-    "scan_max_deg": 180,           # 좌우 최대 각도 (+30 … +180, 그다음 -30 … -180)
-    "scan_vel": 30,                # 회전 속도 (deg/s), 천천히
-    "scan_frames": 2,              # 각도마다 보는 프레임 수 (빨리 넘어가도록 적게)
+    "scan_step_deg": 5,            # 명령 하나당 각도 = 바코드를 본 뒤 더 돌아갈 수 있는 최대 각도
+    "scan_max_deg": 180,           # 좌우 최대 회전각: 0 → +max, (0으로 복귀) → -max
+    "scan_vel": 20,                # 회전 속도 (deg/s)
+    "scan_acc": 100,               # 회전 가속도 (deg/s²) 높을수록 명령 사이 끊김이 적음
 
     # 캡 색 HSV 범위 (OpenCV: H 0~179)
     "hsv": {
@@ -73,14 +81,14 @@ DEFAULTS = {
         "SST": [[18, 80, 80], [35, 255, 255]],       # 노랑
         "CIT": [[95, 80, 50], [130, 255, 255]],      # 파랑
     },
-    "cap_min_ratio": 0.15,         # ROI 중 해당 색 비율이 이 이상이어야 인정
+    "cap_min_ratio": 0.15,         # 부스: 캡 영역 중 해당 색 비율이 이 이상이어야 인정 (영역에 배경도 들어가서 낮게)
+    "rack_min_pct": 50,            # 접수대: 칸 가운데 중 해당 색이 이 % 이상이어야 그 색으로 인정
     "liquid_hsv": [[[0, 90, 40], [10, 255, 255]], [[165, 90, 40], [179, 255, 255]]],
 
     # 접수대 카메라: 네 모서리 칸(A1, A6, D6, D1)에 꽂은 튜브의 캡 중심 → 캡 높이 기준으로 원근 보정해 격자로 나눔
     "rack_corners": [[160, 200], [1120, 200], [1120, 600], [160, 600]],
     "rack_birdeye": True,          # 대시보드 접수대 화면을 위에서 본 홀판으로 표시
     "rack_hsv": None,              # 위에서 본 캡 색 HSV 범위 (None이면 "hsv" 사용, 비전 탭 접수대 화면에서 학습)
-    "slot_diff_thr": 18,           # 빈 접수대 기준 영상과의 평균 밝기 차
     "hand_check": True,
     "hand_clear_sec": 1.0,         # 손이 사라진 뒤 이 시간 지나야 로봇 출발
 }
@@ -125,6 +133,15 @@ def load_points():
 
 def save_points(points):
     POINTS_FILE.write_text(json.dumps(points, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def parse_pose(text):
+    """"1, 2, 3, 4, 5, 6" 또는 "[1 2 3 4 5 6]" → 숫자 6개 (펜던트 표시값 붙여 넣기용)"""
+    import re
+    values = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", text)]
+    if len(values) != 6:
+        raise ValueError(f"숫자 6개가 필요합니다 (지금 {len(values)}개)")
+    return values
 
 
 def lerp(a, b, t):
@@ -203,10 +220,10 @@ def out_pose(points, cfg, tube_type, col):
 
 
 def scan_angles(cfg):
-    """라벨 찾기 회전 순서: +step … +max, 그다음 -step … -max"""
+    """라벨 찾기 회전: 오른쪽 [+step … +max], 왼쪽 [-step … -max] (사이에 0°로 빠르게 복귀)"""
     step, top = cfg["scan_step_deg"], cfg["scan_max_deg"]
-    right = list(range(step, top + 1, step))
-    return right + [-a for a in right]
+    right = list(range(step, top, step)) + [top]   # 끝 각도는 꼭 포함 (최대각이 단위보다 작아도 한 번은 돎)
+    return right, [-a for a in right]
 
 
 def offset(pose, dz):

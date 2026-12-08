@@ -5,7 +5,7 @@ import numpy as np
 
 import labels
 import vision
-from config import DEFAULTS, neighbors, out_pose, pickable, scan_angles, slot_index, slot_name, slot_pose
+from config import DEFAULTS, neighbors, out_pose, parse_pose, pickable, scan_angles, slot_index, slot_name, slot_pose
 from rules import judge, next_slot
 
 cfg = dict(DEFAULTS, cap_ref_z=150.0, fill_check=True)
@@ -64,8 +64,31 @@ def test_grid():
 
 
 def test_scan_angles():
-    assert scan_angles(DEFAULTS) == [30, 60, 90, 120, 150, 180, -30, -60, -90, -120, -150, -180]
-    assert scan_angles(dict(DEFAULTS, scan_step_deg=45, scan_max_deg=90)) == [45, 90, -45, -90]
+    right, left = scan_angles(dict(DEFAULTS, scan_step_deg=30))
+    assert right == [30, 60, 90, 120, 150, 180] and left == [-30, -60, -90, -120, -150, -180]
+    right, left = scan_angles(DEFAULTS)              # 기본 5°: 36단계씩
+    assert len(right) == 36 and right[-1] == 180 and left[0] == -5
+    assert scan_angles(dict(DEFAULTS, scan_step_deg=7))[0][-2:] == [175, 180]   # 끝 각도는 꼭 포함
+    assert scan_angles(dict(DEFAULTS, scan_max_deg=90, scan_step_deg=10)) == (list(range(10, 91, 10)), list(range(-10, -91, -10)))
+    assert scan_angles(dict(DEFAULTS, scan_max_deg=12, scan_step_deg=30))[0] == [12]   # 최대각 < 단위
+
+
+def test_fit_rois():
+    c = dict(DEFAULTS, roi_cap=[560, 120, 160, 90], roi_label=[480, 230, 320, 330],
+             roi_liquid=[610, 230, 60, 380], liquid_full_row=40, roi_size=[1280, 720])
+    assert vision.fit_rois(c, (1080, 1920, 3))
+    assert c["roi_cap"] == [840, 180, 240, 135] and c["liquid_full_row"] == 60 and c["roi_size"] == [1920, 1080]
+    assert not vision.fit_rois(c, (1080, 1920, 3))
+
+
+def test_parse_pose():
+    assert parse_pose("350.2, -12.5, 180, 0, 180, 0") == [350.2, -12.5, 180, 0, 180, 0]
+    assert parse_pose("[350.2 -12.5 180.0 0.0 180.0 -0.5]")[5] == -0.5
+    try:
+        parse_pose("1, 2, 3")
+        assert False
+    except ValueError:
+        pass
 
 
 def test_codes():
@@ -92,7 +115,7 @@ def test_liquid():
 
 
 def test_rack_vision():
-    """비스듬히 찍힌 6×4 홀판에서 칸별 점유·캡 색·손 위치"""
+    """비스듬히 찍힌 6×4 홀판에서 칸별 캡 색·손 위치"""
     c = dict(DEFAULTS, rack_corners=[[200, 150], [1050, 180], [1100, 600], [150, 560]])
     H = vision.rack_homography(c)
     center = lambda name: tuple(int(v) for v in vision._to_img(H, [divmod(slot_index(c, name), 6)[::-1]])[0])
@@ -100,9 +123,13 @@ def test_rack_vision():
     img = empty.copy()
     for name, bgr in (("A1", (60, 200, 60)), ("B3", (40, 220, 240)), ("D6", (220, 120, 40))):
         cv2.circle(img, center(name), 70, bgr, -1)       # 위에서 본 캡 (구멍 간격 20mm, 캡 19mm라 칸을 거의 채움)
-    occ = vision.occupancy(img, empty, c)
-    assert [slot_name(c, i) for i, o in enumerate(occ) if o] == ["A1", "B3", "D6"]
     caps = vision.rack_caps(img, c)
+    assert [slot_name(c, i) for i, t in enumerate(caps) if t] == ["A1", "B3", "D6"]   # 색 있는 칸만
+    half = img.copy()                                   # 칸의 일부만 색이면 기준(50%) 미만 → 색 없음
+    p = center("C5")
+    cv2.rectangle(half, (p[0] - 90, p[1] - 90), (p[0] - 10, p[1] + 90), (60, 200, 60), -1)
+    assert vision.rack_caps(half, c)[slot_index(c, "C5")] is None
+    assert vision.rack_caps(half, dict(c, rack_min_pct=30))[slot_index(c, "C5")] == "EDTA"
     assert (caps[slot_index(c, "A1")], caps[slot_index(c, "B3")], caps[slot_index(c, "D6")]) == ("EDTA", "SST", "CIT")
     hand = [center("C4")] * 3
     assert slot_index(c, "C4") in vision.hand_cells(c, [hand])

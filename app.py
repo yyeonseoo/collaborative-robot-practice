@@ -12,15 +12,16 @@ from datetime import datetime
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QGridLayout, QHBoxLayout,
-    QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPushButton, QScrollArea, QSpinBox,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QGridLayout, QHBoxLayout,
+    QHeaderView, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox,
     QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import labels
 import lis
 import vision
-from config import POINTS, ROOT, TUBE_TYPES, n_slots, pickable, save_config, slot_name
+from config import POINTS, ROOT, TUBE_TYPES, n_slots, parse_pose, pickable, save_config, save_points, slot_name
 from controller import DECISION_FILE, HISTORY_FILE, STEPS, CameraWorker, Controller, Station
 from modbus_io import ModbusIO
 from robot_link import RobotLink
@@ -350,8 +351,9 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(14)
-        v.addLayout(self.header("처리 이력", [button(
-            "CSV 열기", None, lambda: os.startfile(HISTORY_FILE) if HISTORY_FILE.exists() else None)]))
+        v.addLayout(self.header("처리 이력", [
+            button("CSV 열기", None, lambda: os.startfile(HISTORY_FILE) if HISTORY_FILE.exists() else None),
+            button("이력 초기화", None, self.clear_history)]))
         row = QHBoxLayout()
         row.setSpacing(14)
         hist = Card("판정 기록")
@@ -448,7 +450,10 @@ class MainWindow(QMainWindow):
         rows = (("in_rows", "접수 홀판 줄 수 (재시작)", 2, 8), ("in_cols", "접수 홀판 한 줄 칸 수 (재시작)", 2, 12),
                 ("in_col_step", "집는 칸 간격 (2=1·3·5번)", 1, 3), ("out_cols", "랙 한 색 칸 수", 1, 12),
                 ("lift_mm", "들어 올리는 높이 mm", 20, 200), ("vel", "이동 속도", 5, 100),
-                ("slot_diff_thr", "칸 감지 기준", 3, 60))
+                ("scan_vel", "라벨 찾기 회전 속도 °/s", 5, 60),
+                ("scan_step_deg", "라벨 찾기 회전 단위 ° (작을수록 덜 지나침)", 1, 30),
+                ("scan_max_deg", "라벨 찾기 최대 회전각 ° (좌우 각각)", 10, 180),
+                ("rack_min_pct", "접수대 색 인정 기준 %", 10, 100))
         for r, (key, text, lo, hi) in enumerate(rows, start=1):
             s = spin(lo, hi, self.cfg[key])
             s.valueChanged.connect(lambda val, key=key: self.set_cfg(key, val))
@@ -478,7 +483,8 @@ class MainWindow(QMainWindow):
             self.point_labels[name] = label("", "muted")
             grid.addWidget(self.point_labels[name], r, 1)
             grid.addWidget(button("저장", "primary", lambda _, n=name: c.submit(f"{n} 저장", lambda: c.save_point(n))), r, 2)
-            grid.addWidget(button("이동", None, lambda _, n=name: self.move_to_point(n)), r, 3)
+            grid.addWidget(button("입력", None, lambda _, n=name, d=desc: self.enter_point(n, d)), r, 3)
+            grid.addWidget(button("이동", None, lambda _, n=name: self.move_to_point(n)), r, 4)
         grid.setColumnStretch(0, 1)
         pts.body.addLayout(grid)
         pts.body.addStretch()
@@ -571,10 +577,13 @@ class MainWindow(QMainWindow):
         roi = Card("영역  x  y  너비  높이")
         form = QGridLayout()
         form.setVerticalSpacing(8)
+        self.roi_spins = {}
         for r, (key, text) in enumerate((("roi_cap", "캡"), ("roi_label", "라벨"))):
             form.addWidget(label(text), r, 0)
+            self.roi_spins[key] = []
             for idx in range(4):
-                s = spin(0, 4000, self.cfg[key][idx], 72)
+                s = spin(0, 5000, self.cfg[key][idx], 72)
+                self.roi_spins[key].append(s)
                 s.valueChanged.connect(lambda val, key=key, idx=idx: self.set_roi(key, idx, val))
                 form.addWidget(s, r, idx + 1)
         roi.body.addLayout(form)
@@ -601,13 +610,26 @@ class MainWindow(QMainWindow):
         corners.add(button("화면 클릭으로 맞추기", "primary", self.start_corner_pick))
         side.addWidget(corners)
 
+        cam = Card("카메라 밝기  (0 = 자동)")
+        form = QGridLayout()
+        form.setVerticalSpacing(8)
+        for r, (key, text, hi) in enumerate((("booth_exposure", "부스 노출 (0.1ms)", 5000), ("booth_wb", "부스 화이트밸런스 (K)", 6500),
+                                              ("reception_exposure", "접수대 노출 (0.1ms)", 5000), ("reception_wb", "접수대 화이트밸런스 (K)", 6500))):
+            form.addWidget(label(text), r, 0)
+            s = spin(0, hi, self.cfg.get(key, 0), 90)
+            s.setSingleStep(10 if "exposure" in key else 100)
+            s.valueChanged.connect(lambda val, key=key: self.set_cfg(key, val))
+            form.addWidget(s, r, 1)
+        cam.body.addLayout(form)
+        cam.add(label("노출을 낮추면 어두워지고 움직임 번짐이 줄어듭니다. 색 학습은 밝기를 정한 뒤에 하세요.", "muted", wrap=True))
+        side.addWidget(cam)
+
         learn = Card("기준 저장")
         r = QHBoxLayout()
         for t in TUBE_TYPES:
             r.addWidget(button(f"{COLOR_NAME[t]} 학습", None, lambda _, t=t: self.learn_color(t)))
         learn.body.addLayout(r)
         learn.add(label("검수 부스 화면: 부스에서 든 튜브로 학습 / 접수대 화면: A1 칸에 꽂은 튜브로 학습", "muted", wrap=True))
-        learn.add(button("빈 접수대 저장", None, self.save_empty_rack))
         side.addWidget(learn)
         side.addStretch()
         row.addLayout(side, 2)
@@ -744,9 +766,21 @@ class MainWindow(QMainWindow):
         if self.pages.currentIndex() == 3:
             self.refresh_points()
             b = dict(st.booth)
-            self.vision_readout.setText(
-                f"라벨 {b.get('code') or '-'}     캡 {COLOR_NAME.get(b.get('cap_type'), '-')}     "
-                f"빈 접수대 {'저장됨' if st.empty_ref is not None else '없음'}     손 {hands}")
+            text = (f"라벨 {b.get('code') or '-'}     캡 {COLOR_NAME.get(b.get('cap_type'), '-')}     손 {hands}")
+            frame = st.frames.get("reception")
+            if self.vision_role == "reception" and frame is not None:
+                # 접수대: 색이 조금이라도 보이는 칸과 비율 (기준 이상이면 그 색으로 인정)
+                need = self.cfg.get("rack_min_pct", 50)
+                seen = [f"{slot_name(self.cfg, i)} {COLOR_NAME[t]} {p}%{'' if p >= need else '(미달)'}"
+                        for i, (t, p) in enumerate(vision.rack_ratios(frame, self.cfg)) if p >= 10]
+                text = f"접수대 색 (기준 {need}%):  " + ("   ".join(seen) or "없음")
+            self.vision_readout.setText(text)
+            for key, spins in self.roi_spins.items():   # 해상도 변경으로 환산된 값 반영
+                for s, v in zip(spins, self.cfg[key]):
+                    if s.value() != v:
+                        s.blockSignals(True)
+                        s.setValue(v)
+                        s.blockSignals(False)
             ref = self.cfg.get("cap_ref_z")
             self.cap_ref_label.setText(f"캡 기준 {ref:.1f} mm" if ref is not None else "캡 기준 없음")
 
@@ -770,6 +804,18 @@ class MainWindow(QMainWindow):
     def clear_rack(self):
         self.controller.clear_rack()
         self.add_log("분류 랙 비움", "info")
+
+    def clear_history(self):
+        answer = QMessageBox.question(
+            self, "이력 초기화",
+            "처리 이력과 사람 판단 기록을 모두 비우고 오늘 집계를 0으로 돌립니다.\n"
+            "기존 기록은 backup 폴더로 옮겨 보관합니다. 계속할까요?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        moved = self.controller.clear_history()
+        self.refresh_history()
+        self.add_log("처리 이력 초기화" + (f" (backup/{', '.join(moved)})" if moved else ""), "info")
+        self.toast.show_message("처리 이력 초기화", "ok", 3)
 
     def refresh_review(self):
         """사람 확인 대기 목록과 응급 전달 상태 표시"""
@@ -824,6 +870,45 @@ class MainWindow(QMainWindow):
         else:
             c.submit(f"{name} 이동", lambda: c.go_point(self.station.points[name]["x"]))
 
+    def enter_point(self, name, desc):
+        """로봇 연결 없이 좌표 입력: 펜던트에 보이는 posx / posj를 그대로 적거나 붙여 넣기"""
+        need_j = name in ("HOME", "BOOTH")       # 관절 이동(movej)을 쓰는 위치
+        old = self.station.points.get(name, {})
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{desc} 좌표 입력")
+        form = QFormLayout(dlg)
+        ex = QLineEdit(", ".join(f"{v:g}" for v in old.get("x", [])))
+        ex.setPlaceholderText("x, y, z, rx, ry, rz   예: 350.2, -12.5, 180, 0, 180, 0")
+        ej = QLineEdit(", ".join(f"{v:g}" for v in old.get("j") or []))
+        ej.setPlaceholderText("J1, J2, J3, J4, J5, J6" + ("  (필수)" if need_j else "  (선택)"))
+        for e in (ex, ej):
+            e.setMinimumWidth(420)
+        form.addRow("posx (mm, 도)", ex)
+        form.addRow("posj (도)", ej)
+        msg = label("", "muted", wrap=True)
+        form.addRow(msg)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        form.addRow(buttons)
+        buttons.rejected.connect(dlg.reject)
+
+        def accept():
+            try:
+                x = parse_pose(ex.text())
+                j = parse_pose(ej.text()) if ej.text().strip() else None
+                if need_j and j is None:
+                    raise ValueError("이 위치는 posj(관절값)도 필요합니다")
+            except ValueError as error:
+                msg.setText(str(error))
+                return
+            self.station.points[name] = {"x": x, "j": j}
+            save_points(self.station.points)
+            self.refresh_points()
+            self.add_log(f"{name} 입력: x={x[0]:.1f}, y={x[1]:.1f}, z={x[2]:.1f}", "ok")
+            dlg.accept()
+
+        buttons.accepted.connect(accept)
+        dlg.exec()
+
     def refresh_points(self):
         for name, lab in self.point_labels.items():
             p = self.station.points.get(name)
@@ -838,12 +923,18 @@ class MainWindow(QMainWindow):
             self.toast.show_message(f"{'접수대' if role == 'reception' else '부스'} 카메라 영상 없음", "warn", 3)
             return
         if role == "reception":
-            vision.learn_rack_cap(img, self.cfg, tube_type, 0)
+            hue, sat, val, pct = vision.learn_rack_cap(img, self.cfg, tube_type, 0)
+            need = self.cfg.get("rack_min_pct", 50)
+            text = f"{COLOR_NAME[tube_type]} 저장 (접수대 A1 칸) · 지금 A1 인식 {pct}% (기준 {need}%)"
+            kind = "ok" if pct >= need else "warn"
+            if pct < need:
+                text += " → A1 칸에 튜브가 있는지, 격자가 캡에 맞는지 확인"
         else:
-            vision.learn_cap(img, self.cfg, tube_type)
+            hue, sat, val = vision.learn_cap(img, self.cfg, tube_type)
+            text, kind = f"{COLOR_NAME[tube_type]} 저장 (검수 부스)", "ok"
         save_config(self.cfg)
-        where = "접수대 A1 칸" if role == "reception" else "검수 부스"
-        self.toast.show_message(f"{COLOR_NAME[tube_type]} 저장 ({where})", "ok", 3)
+        self.toast.show_message(text, kind, 5)
+        self.add_log(f"{text}  [색상 {hue}, 채도 {sat}, 밝기 {val}]", kind)
 
     def start_corner_pick(self):
         """네 모서리 칸에 튜브를 꽂은 뒤, 접수대 화면에서 캡 중심을 차례로 클릭"""
@@ -875,16 +966,6 @@ class MainWindow(QMainWindow):
     def set_corner(self, r, idx, value):
         self.cfg["rack_corners"][r][idx] = value
         save_config(self.cfg)
-
-    def save_empty_rack(self):
-        with self.station.lock:
-            img = self.station.frames.get("reception")
-        if img is None:
-            self.toast.show_message("접수대 카메라 영상 없음", "warn", 3)
-            return
-        vision.imwrite(ROOT / "empty_rack.png", img)
-        self.station.empty_ref = img.copy()
-        self.toast.show_message("빈 접수대 저장", "ok", 3)
 
     def start_camera(self, role):
         worker = CameraWorker(self.station, role)

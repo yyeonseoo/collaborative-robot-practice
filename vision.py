@@ -93,8 +93,9 @@ def _learn(region, ranges, name):
     center = region[h // 5:h - h // 5, w // 5:w - w // 5]
     hsv = cv2.cvtColor(center, cv2.COLOR_BGR2HSV).reshape(-1, 3)
     hue, sat, val = (int(np.median(hsv[:, i])) for i in range(3))
-    ranges[name] = [[max(0, hue - 10), max(30, sat - 70), max(30, val - 80)],
-                    [min(179, hue + 10), 255, 255]]
+    # 색상은 ±12, 채도·밝기는 넉넉히 (조명·그림자에 덜 민감하게)
+    ranges[name] = [[max(0, hue - 12), max(40, int(sat * 0.45)), max(30, int(val * 0.4))],
+                    [min(179, hue + 12), 255, 255]]
     return hue, sat, val
 
 
@@ -104,10 +105,26 @@ def learn_cap(img, cfg, name):
 
 
 def learn_rack_cap(img, cfg, name, index=0):
-    """접수대 index번 칸(기본 A1)에 해당 색 튜브를 꽂은 상태에서 위에서 본 캡 색을 학습합니다."""
+    """접수대 index번 칸(기본 A1)에 해당 색 튜브를 꽂은 상태에서 위에서 본 캡 색을 학습합니다.
+    반환: (색상, 채도, 밝기, 학습 직후 그 칸에서 그 색 비율 %)"""
     if not cfg.get("rack_hsv"):
         cfg["rack_hsv"] = {k: [list(lo), list(hi)] for k, (lo, hi) in cfg["hsv"].items()}
-    return _learn(_cell(warp_rack(img, cfg), cfg, index), cfg["rack_hsv"], name)
+    cell = _cell(warp_rack(img, cfg), cfg, index)
+    hue, sat, val = _learn(cell, cfg["rack_hsv"], name)
+    _, ratios = color_of(cell, cfg["rack_hsv"], 0)
+    return hue, sat, val, round(ratios[name] * 100)
+
+
+def rack_ratios(img, cfg):
+    """칸마다 가장 많은 색과 그 비율 % (화면 확인용)"""
+    warped = warp_rack(img, cfg)
+    ranges = cfg.get("rack_hsv") or cfg["hsv"]
+    out = []
+    for i in range(n_slots(cfg)):
+        _, ratios = color_of(_cell(warped, cfg, i), ranges, 0)
+        best = max(ratios, key=ratios.get)
+        out.append((best, round(ratios[best] * 100)))
+    return out
 
 
 # ── 채혈량 ────────────────────────────────────────────
@@ -138,8 +155,25 @@ def fill_pct(img, cfg):
 
 # ── 검수 부스 종합 ─────────────────────────────────────
 
+def fit_rois(cfg, shape):
+    """부스 해상도가 ROI를 잡은 때와 다르면 ROI를 비율대로 환산. 바뀌었으면 True."""
+    h, w = shape[:2]
+    bw, bh = cfg.get("roi_size") or (w, h)
+    if (bw, bh) == (w, h):
+        return False
+    sx, sy = w / bw, h / bh
+    for key in ("roi_cap", "roi_label", "roi_liquid"):
+        x, y, rw, rh = cfg[key]
+        cfg[key] = [round(x * sx), round(y * sy), round(rw * sx), round(rh * sy)]
+    if cfg.get("liquid_full_row") is not None:
+        cfg["liquid_full_row"] = round(cfg["liquid_full_row"] * sy)
+    cfg["roi_size"] = [w, h]
+    return True
+
+
 def analyze_booth(img, cfg):
-    code = read_code(crop(img, cfg["roi_label"])) or read_code(img)
+    # 라벨 영역은 여러 변형으로, 전체 화면은 원본만 (고해상도에서 느려지지 않게)
+    code = read_code(crop(img, cfg["roi_label"])) or read_code(img, thorough=False)
     cap, _ = cap_type(img, cfg)
     fill, top = fill_pct(img, cfg)
     return {"code": code, "cap_type": cap, "fill_pct": fill, "liquid_top": top}
@@ -238,21 +272,12 @@ def _cell(warped, cfg, index, shrink=0.2):
     return warped[r * CELL_PX + m:(r + 1) * CELL_PX - m, c * CELL_PX + m:(c + 1) * CELL_PX - m]
 
 
-def occupancy(img, ref, cfg):
-    """칸마다 튜브가 있는지: 빈 접수대 기준 영상과 밝기 차이"""
-    n = n_slots(cfg)
-    if ref is None or ref.shape != img.shape:
-        return [False] * n
-    gray, ref_gray = (cv2.cvtColor(warp_rack(i, cfg), cv2.COLOR_BGR2GRAY) for i in (img, ref))
-    diff = cv2.GaussianBlur(cv2.absdiff(gray, ref_gray), (9, 9), 0)
-    return [float(_cell(diff, cfg, i).mean()) > cfg["slot_diff_thr"] for i in range(n)]
-
-
 def rack_caps(img, cfg):
     """칸마다 위에서 본 캡 색 (EDTA/SST/CIT 또는 None)"""
     warped = warp_rack(img, cfg)
     ranges = cfg.get("rack_hsv") or cfg["hsv"]
-    return [color_of(_cell(warped, cfg, i), ranges, cfg["cap_min_ratio"])[0] for i in range(n_slots(cfg))]
+    need = cfg.get("rack_min_pct", 50) / 100
+    return [color_of(_cell(warped, cfg, i), ranges, need)[0] for i in range(n_slots(cfg))]
 
 
 def hand_cells(cfg, hands, margin=0.3):

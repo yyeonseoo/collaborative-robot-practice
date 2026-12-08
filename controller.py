@@ -63,10 +63,6 @@ class Station:
         self.lock = threading.Lock()
         self.frames = {}                 # "reception"/"booth" → 최신 원본 프레임
         self.booth = {}                  # 최신 부스 분석 결과
-        self.empty_ref = None            # 빈 접수대 기준 영상
-        ref_file = ROOT / "empty_rack.png"
-        if ref_file.exists():
-            self.empty_ref = vision.imread(ref_file)
         self.slots = [self._blank_slot() for _ in range(n_slots(self.cfg))]
         self.hands = 0
         self.slot_hand_time = [0.0] * n_slots(self.cfg)   # 칸별로 손이 마지막으로 보인 시각
@@ -108,6 +104,7 @@ class CameraWorker(QThread):
         self.counts = [0] * n_slots(station.cfg)   # 점유 상태 디바운스
         self.hand_detector = None
         self.init_error = None
+        self.applied = None                           # 카메라에 적용한 (노출, 화이트밸런스)
         if role == "reception":
             try:
                 self.hand_detector = vision.HandDetector()
@@ -120,9 +117,33 @@ class CameraWorker(QThread):
             return None, source                       # 이미지 파일(테스트용)
         backend = cv2.CAP_DSHOW if sys.platform.startswith("win") else cv2.CAP_ANY
         cap = cv2.VideoCapture(int(source), backend)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.station.cfg["frame_width"])
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.station.cfg["frame_height"])
+        width, height = self.station.cfg.get(f"{self.role}_size", [1280, 720])
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # 고해상도는 MJPG로만 빠르게 나옴
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.applied = None
         return cap, None
+
+    def _apply_exposure(self, cap):
+        """설정의 노출·화이트밸런스가 바뀌었으면 카메라에 적용 (UI에서 바꾸면 바로 반영)"""
+        cfg = self.station.cfg
+        want = (cfg.get(f"{self.role}_exposure", 0), cfg.get(f"{self.role}_wb", 0))
+        if want == self.applied:
+            return
+        exposure, wb = want
+        win = sys.platform.startswith("win")
+        if exposure:
+            # 리눅스(V4L2): 1=수동, 단위 0.1ms / 윈도우(DirectShow): 0.25=수동, 2의 지수(초)
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25 if win else 1)
+            cap.set(cv2.CAP_PROP_EXPOSURE, round(np.log2(exposure * 1e-4)) if win else exposure)
+        else:
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75 if win else 3)
+        if wb:
+            cap.set(cv2.CAP_PROP_AUTO_WB, 0)
+            cap.set(cv2.CAP_PROP_WB_TEMPERATURE, wb)
+        else:
+            cap.set(cv2.CAP_PROP_AUTO_WB, 1)
+        self.applied = want
 
     def run(self):
         if self.init_error:
@@ -134,6 +155,8 @@ class CameraWorker(QThread):
                 img = vision.imread(path)
                 time.sleep(0.1)
             else:
+                if cap and cap.isOpened():
+                    self._apply_exposure(cap)
                 ok, img = cap.read() if cap and cap.isOpened() else (False, None)
                 if not ok:
                     img = None
@@ -159,6 +182,8 @@ class CameraWorker(QThread):
 
     def _booth(self, img):
         cfg = self.station.cfg
+        if vision.fit_rois(cfg, img.shape):
+            save_config(cfg)   # 해상도가 바뀌면 캡·라벨·액면 영역을 비율대로 환산해 저장
         result = vision.analyze_booth(img, cfg)
         result["ts"] = time.time()
         with self.station.lock:
@@ -167,8 +192,8 @@ class CameraWorker(QThread):
 
     def _reception(self, img, tick):
         st, cfg = self.station, self.station.cfg
-        occupied = vision.occupancy(img, st.empty_ref, cfg)
         caps = vision.rack_caps(img, cfg)
+        occupied = [bool(c) for c in caps]   # 학습한 캡 색이 기준% 이상 보이는 칸만 집을 대상
         hands = self.hand_detector.detect(img) if (self.hand_detector and cfg["hand_check"]) else []
         orders = None
         now = time.time()
@@ -251,6 +276,23 @@ class Controller(QThread):
     def clear_rack(self):
         self.rack = {t: 0 for t in TUBE_TYPES}
         self._emit_stats()
+
+    def clear_history(self):
+        """처리 이력·사람 판단 기록을 backup 폴더로 옮기고 오늘 집계를 0으로 (지우지 않고 보관)"""
+        backup = ROOT / "backup"
+        backup.mkdir(exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        moved = []
+        for f in (HISTORY_FILE, DECISION_FILE):
+            if f.exists():
+                target = backup / f"{f.stem}_{stamp}{f.suffix}"
+                f.replace(target)
+                moved.append(target.name)
+        self.counts = Counter()
+        self.reasons = Counter()
+        self.tats = []
+        self._emit_stats()
+        return moved
 
     # ── 스레드 루프 ──
     def run(self):
@@ -362,13 +404,13 @@ class Controller(QThread):
         self.step.emit(4)
         stat = info["stat"] or (order or {}).get("stat") == "1"
         if dest == "REJECT":
-            # 로봇이 버리지 않고 사람 앞 '확인 대기 바구니'에 둠 → 최종 판단은 사람
+            # 바구니 위 90mm(기존 60 + 3cm)로 와서 내려놓음. 로봇이 버리지 않고 사람 앞 '확인 대기 바구니'에 둠 → 최종 판단은 사람
             place = "review"
             target = P["REVIEW"]["x"]
-            self.link.movel(offset(target, 60), v, a)
+            self.link.movel(offset(target, 90), v, a)
             self.link.movel(target, av, aa)
             self.link.release()
-            self.link.movel(offset(target, 60), v, a)
+            self.link.movel(offset(target, 90), v, a)
         elif stat and "STAT" in P and not st.stat_waiting:
             # 응급 정상 검체는 거치대 대신 사람에게 바로 전달
             place = "stat"
@@ -422,22 +464,40 @@ class Controller(QThread):
         if obs["code"] or not cfg.get("scan_rotate"):
             return obs
         booth_j = self.station.points["BOOTH"]["j"]
-        self.log.emit("라벨이 안 보여 튜브를 돌려 가며 찾습니다", "info")
-        found = False
-        for angle in scan_angles(cfg):
-            j = list(booth_j)
-            j[5] = booth_j[5] + angle
-            self.link.movej(j, cfg["scan_vel"], cfg["scan_vel"])
-            if self.look(frames=cfg["scan_frames"], settle=0.3)["code"]:
-                full = self.look()               # 그 각도에서 캡 색·채혈량까지 다시 판정
-                if full["code"]:
-                    obs = full
-                    found = True
-                    self.log.emit(f"손목 {angle:+d}°에서 라벨 인식", "ok")
+        self.log.emit("라벨이 안 보여 튜브를 천천히 돌리며 찾습니다", "info")
+        vel, acc = cfg["scan_vel"], cfg.get("scan_acc", 100)
+        found = None
+        for leg, angles in enumerate(scan_angles(cfg)):
+            if leg:                                  # 왼쪽으로 가기 전 0°로 빠르게 복귀
+                self.link.movej(booth_j, cfg["vel"], cfg["acc"])
+            since, last = time.time(), 0
+            for angle in angles:
+                # 카메라 스레드는 회전 중에도 계속 판독 → 바코드가 한 번이라도 잡히면 다음 명령을 안 보내고 멈춤
+                with self.station.lock:
+                    r = dict(self.station.booth)
+                if r.get("code") and r.get("ts", 0) > since:
+                    found = (last, r["code"])           # 실제로 멈춘 각도 = 마지막으로 보낸 각도
                     break
-        if not found:
+                j = list(booth_j)
+                j[5] = booth_j[5] + angle
+                self.link.movej(j, vel, acc)
+                last = angle
+            else:
+                time.sleep(0.3)                      # 끝 각도에서 마지막으로 한 번 더 확인
+                with self.station.lock:
+                    r = dict(self.station.booth)
+                if r.get("code") and r.get("ts", 0) > since:
+                    found = (angles[-1], r["code"])
+            if found:
+                break
+        if found:
+            angle, code = found
+            full = self.look()                       # 멈춘 자리에서 캡 색·채혈량까지 다시 판정
+            obs = full if full["code"] else dict(full, code=code)
+            self.log.emit(f"손목 약 {angle:+d}°에서 라벨 인식", "ok")
+        else:
             self.log.emit("좌우로 돌려도 라벨을 찾지 못함", "warn")
-        self.link.movej(booth_j, cfg["scan_vel"], cfg["scan_vel"])
+        self.link.movej(booth_j, cfg["vel"], cfg["acc"])
         return obs
 
     def look(self, frames=None, settle=0.6):
