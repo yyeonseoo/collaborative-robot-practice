@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 import labels
 import lis
 import vision
-from config import POINTS, ROOT, TUBE_TYPES, save_config
+from config import POINTS, ROOT, TUBE_TYPES, n_slots, pickable, save_config, slot_name
 from controller import DECISION_FILE, HISTORY_FILE, STEPS, CameraWorker, Controller, Station
 from modbus_io import ModbusIO
 from robot_link import RobotLink
@@ -444,7 +444,8 @@ class MainWindow(QMainWindow):
         layout_box.currentIndexChanged.connect(lambda _: self.set_cfg("out_layout", layout_box.currentData()))
         form.addWidget(label("랙 배치"), 0, 0)
         form.addWidget(layout_box, 0, 1)
-        rows = (("in_slots", "접수 칸 수 (재시작)", 2, 8), ("out_cols", "랙 한 색 칸 수", 1, 12),
+        rows = (("in_rows", "접수 홀판 줄 수 (재시작)", 2, 8), ("in_cols", "접수 홀판 한 줄 칸 수 (재시작)", 2, 12),
+                ("in_col_step", "집는 칸 간격 (2=1·3·5번)", 1, 3), ("out_cols", "랙 한 색 칸 수", 1, 12),
                 ("lift_mm", "들어 올리는 높이 mm", 20, 200), ("vel", "이동 속도", 5, 100),
                 ("slot_diff_thr", "칸 감지 기준", 3, 60))
         for r, (key, text, lo, hi) in enumerate(rows, start=1):
@@ -505,11 +506,13 @@ class MainWindow(QMainWindow):
         test = Card("테스트")
         form = QGridLayout()
         form.setVerticalSpacing(8)
-        self.t_slot = spin(1, self.cfg["in_slots"], 1, 70)
+        self.t_slot = QComboBox()
+        for i in range(n_slots(self.cfg)):
+            self.t_slot.addItem(slot_name(self.cfg, i) + ("" if pickable(self.cfg, i) else "  (집기 불가)"), i)
         form.addWidget(label("접수 칸"), 0, 0)
         form.addWidget(self.t_slot, 0, 1)
-        form.addWidget(button("위치로", None, lambda: c.submit("접수 칸 확인", lambda: c.test_slot(self.t_slot.value() - 1))), 0, 2)
-        form.addWidget(button("집기 테스트", None, lambda: c.submit("집기 테스트", lambda: c.test_pick_show(self.t_slot.value() - 1))), 0, 3)
+        form.addWidget(button("위치로", None, lambda: c.submit("접수 칸 확인", lambda: c.test_slot(self.t_slot.currentData()))), 0, 2)
+        form.addWidget(button("집기 테스트", None, lambda: c.submit("집기 테스트", lambda: c.test_pick_show(self.t_slot.currentData()))), 0, 3)
         self.t_type = QComboBox()
         for t in TUBE_TYPES:
             self.t_type.addItem(COLOR_NAME[t], t)
@@ -563,7 +566,7 @@ class MainWindow(QMainWindow):
         roi = Card("영역  x  y  너비  높이")
         form = QGridLayout()
         form.setVerticalSpacing(8)
-        for r, (key, text) in enumerate((("roi_cap", "캡"), ("roi_label", "라벨"), ("roi_rack", "접수대"))):
+        for r, (key, text) in enumerate((("roi_cap", "캡"), ("roi_label", "라벨"))):
             form.addWidget(label(text), r, 0)
             for idx in range(4):
                 s = spin(0, 4000, self.cfg[key][idx], 72)
@@ -572,11 +575,26 @@ class MainWindow(QMainWindow):
         roi.body.addLayout(form)
         side.addWidget(roi)
 
+        corners = Card("접수 홀판 꼭짓점  x  y")
+        form = QGridLayout()
+        form.setVerticalSpacing(8)
+        last_row, last_col = chr(ord("A") + self.cfg["in_rows"] - 1), self.cfg["in_cols"]
+        names = ("A1", f"A{last_col}", f"{last_row}{last_col}", f"{last_row}1")
+        for r, name in enumerate(names):
+            form.addWidget(label(f"{name} 칸 캡 중심"), r, 0)
+            for idx in range(2):
+                s = spin(0, 4000, self.cfg["rack_corners"][r][idx], 72)
+                s.valueChanged.connect(lambda val, r=r, idx=idx: self.set_corner(r, idx, val))
+                form.addWidget(s, r, idx + 1)
+        corners.body.addLayout(form)
+        side.addWidget(corners)
+
         learn = Card("기준 저장")
         r = QHBoxLayout()
         for t in TUBE_TYPES:
             r.addWidget(button(f"{COLOR_NAME[t]} 학습", None, lambda _, t=t: self.learn_color(t)))
         learn.body.addLayout(r)
+        learn.add(label("검수 부스 화면: 부스에서 든 튜브로 학습 / 접수대 화면: A1 칸에 꽂은 튜브로 학습", "muted", wrap=True))
         learn.add(button("빈 접수대 저장", None, self.save_empty_rack))
         side.addWidget(learn)
         side.addStretch()
@@ -599,9 +617,14 @@ class MainWindow(QMainWindow):
             self.controller.stop_auto()
 
     def on_frame(self, role, image):
-        self.camera_errors.pop(role, None)
-        self.view[role].show_image(image)
-        if role == self.vision_role and self.pages.currentIndex() == 3 and self.setup_pages.currentIndex() == 2:
+        if role == "reception_raw":       # 비전 보정 탭에는 원본 카메라 화면 (꼭짓점 맞추기용)
+            role, show_main = "reception", False
+        else:
+            show_main = True
+            self.camera_errors.pop(role, None)
+            self.view[role].show_image(image)
+        in_vision_tab = self.pages.currentIndex() == 3 and self.setup_pages.currentIndex() == 2
+        if role == self.vision_role and in_vision_tab and (role == "booth" or not show_main):
             self.vision_view.show_image(image)
 
     def on_camera_error(self, role, text):
@@ -670,14 +693,15 @@ class MainWindow(QMainWindow):
         with st.lock:
             blocked, hands = st.blocked(), st.hands
             waiting = {i: dict(s) for i, s in enumerate(st.slots) if s["occupied"] and not s["done"]}
+            poses = {i: st.slot_pose(i) for i in waiting}
         if not self.cfg["hand_check"]:
             self.pill_hand.set("손 감지 꺼짐", "idle")
         elif blocked:
-            self.pill_hand.set(f"손 감지 {', '.join(str(i + 1) for i in sorted(blocked))}번 칸", "bad")
+            self.pill_hand.set(f"손 감지 {', '.join(slot_name(self.cfg, i) for i in sorted(blocked))}", "bad")
         else:
             self.pill_hand.set("손 없음", "ok")
         self.queue_list.clear()
-        pending = dict(waiting)
+        pending = {i: s for i, s in waiting.items() if pickable(self.cfg, i)}
         order = []
         while pending:
             i = next_slot(pending)
@@ -685,9 +709,16 @@ class MainWindow(QMainWindow):
             pending.pop(i)
         if not order:
             self.queue_list.addItem(QListWidgetItem("비어 있음"))
+        order += sorted(i for i in waiting if i not in order)      # 집기 불가 칸은 맨 뒤에 표시만
         for rank, i in enumerate(order, start=1):
             s = waiting[i]
-            text = f"{rank}   {i + 1}번 칸   " + (f"#{s['code']}" if s["code"] else "라벨 읽는 중")
+            pose = poses[i]
+            where = f"({pose[0]:.0f}, {pose[1]:.0f}, {pose[2]:.0f})" if pose else "(티칭 전)"
+            num = rank if pickable(self.cfg, i) else "-"
+            text = (f"{num}   {slot_name(self.cfg, i)}  {COLOR_NAME.get(s['cap'], '색 미확인')}  {where}   "
+                    + (f"#{s['code']}" if s["code"] else "라벨 읽는 중"))
+            if not pickable(self.cfg, i):
+                text += "   집기 불가 칸"
             if s["stat"]:
                 text += "   응급"
             if s["busy"]:
@@ -788,14 +819,23 @@ class MainWindow(QMainWindow):
             lab.setStyleSheet(f"color:{PRIMARY_DARK if p else MUTED}; font-weight:700;")
 
     def learn_color(self, tube_type):
+        role = self.vision_role
         with self.station.lock:
-            img = self.station.frames.get("booth")
+            img = self.station.frames.get(role)
         if img is None:
-            self.toast.show_message("부스 카메라 영상 없음", "warn", 3)
+            self.toast.show_message(f"{'접수대' if role == 'reception' else '부스'} 카메라 영상 없음", "warn", 3)
             return
-        vision.learn_cap(img, self.cfg, tube_type)
+        if role == "reception":
+            vision.learn_rack_cap(img, self.cfg, tube_type, 0)
+        else:
+            vision.learn_cap(img, self.cfg, tube_type)
         save_config(self.cfg)
-        self.toast.show_message(f"{COLOR_NAME[tube_type]} 저장", "ok", 3)
+        where = "접수대 A1 칸" if role == "reception" else "검수 부스"
+        self.toast.show_message(f"{COLOR_NAME[tube_type]} 저장 ({where})", "ok", 3)
+
+    def set_corner(self, r, idx, value):
+        self.cfg["rack_corners"][r][idx] = value
+        save_config(self.cfg)
 
     def save_empty_rack(self):
         with self.station.lock:

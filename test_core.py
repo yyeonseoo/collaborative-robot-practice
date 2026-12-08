@@ -5,7 +5,7 @@ import numpy as np
 
 import labels
 import vision
-from config import DEFAULTS, out_pose, slot_pose
+from config import DEFAULTS, neighbors, out_pose, pickable, slot_index, slot_name, slot_pose
 from rules import judge, next_slot
 
 cfg = dict(DEFAULTS, cap_ref_z=150.0, fill_check=True)
@@ -38,11 +38,20 @@ def test_schedule():
 
 
 def test_grid():
-    pts = {"IN_1": {"x": [0, 400, 100, 0, 180, 0]}, "IN_LAST": {"x": [180, 400, 100, 0, 180, 0]},
+    pts = {"IN_1": {"x": [0, 400, 100, 0, 180, 0]}, "IN_ROW_END": {"x": [100, 400, 100, 0, 180, 0]},
+           "IN_COL_END": {"x": [0, 460, 100, 0, 180, 0]},
            "OUT_FIRST": {"x": [0, 600, 80, 0, 180, 0]}, "OUT_ROW_END": {"x": [90, 600, 80, 0, 180, 0]},
            "OUT_COL_END": {"x": [0, 660, 80, 0, 180, 0]}}
-    c = dict(DEFAULTS, in_slots=4, out_cols=4)
-    assert slot_pose(pts, c, 0)[0] == 0 and slot_pose(pts, c, 3)[0] == 180 and slot_pose(pts, c, 1)[0] == 60
+    c = dict(DEFAULTS, in_rows=4, in_cols=6, out_cols=4)
+    # 6×4 홀판: A1 (0, 400), A6 (100, 400), D1 (0, 460) → 칸 간격 x 20mm, y 20mm
+    assert slot_pose(pts, c, slot_index(c, "A1"))[:3] == [0, 400, 100]
+    assert slot_pose(pts, c, slot_index(c, "A6"))[:2] == [100, 400]
+    assert slot_pose(pts, c, slot_index(c, "D6"))[:2] == [100, 460]
+    assert slot_pose(pts, c, slot_index(c, "B3"))[:2] == [40, 420]
+    assert slot_name(c, 0) == "A1" and slot_name(c, 23) == "D6" and slot_name(c, 8) == "B3"
+    assert [slot_name(c, i) for i in range(24) if pickable(dict(c, in_col_step=2), i)][:4] == ["A1", "A3", "A5", "B1"]
+    assert {slot_name(c, i) for i in neighbors(c, slot_index(c, "A1"))} == {"A1", "A2", "B1", "B2"}
+    assert len(neighbors(c, slot_index(c, "B3"))) == 9
     assert out_pose(pts, c, "EDTA", 3)[:2] == [90, 600]
     assert out_pose(pts, c, "SST", 0)[:2] == [0, 630]
     assert out_pose(pts, c, "CIT", 2)[:2] == [60, 660]
@@ -75,6 +84,24 @@ def test_liquid():
     half = np.full((720, 1280, 3), 235, np.uint8)
     half[y + 40 + (h - 40) // 2:y + h, x:x + w] = (30, 30, 200)
     assert 45 < vision.fill_pct(half, c)[0] < 55
+
+
+def test_rack_vision():
+    """비스듬히 찍힌 6×4 홀판에서 칸별 점유·캡 색·손 위치"""
+    c = dict(DEFAULTS, rack_corners=[[200, 150], [1050, 180], [1100, 600], [150, 560]])
+    H = vision.rack_homography(c)
+    center = lambda name: tuple(int(v) for v in vision._to_img(H, [divmod(slot_index(c, name), 6)[::-1]])[0])
+    empty = np.full((720, 1280, 3), 60, np.uint8)
+    img = empty.copy()
+    for name, bgr in (("A1", (60, 200, 60)), ("B3", (40, 220, 240)), ("D6", (220, 120, 40))):
+        cv2.circle(img, center(name), 70, bgr, -1)       # 위에서 본 캡 (구멍 간격 20mm, 캡 19mm라 칸을 거의 채움)
+    occ = vision.occupancy(img, empty, c)
+    assert [slot_name(c, i) for i, o in enumerate(occ) if o] == ["A1", "B3", "D6"]
+    caps = vision.rack_caps(img, c)
+    assert (caps[slot_index(c, "A1")], caps[slot_index(c, "B3")], caps[slot_index(c, "D6")]) == ("EDTA", "SST", "CIT")
+    hand = [center("C4")] * 3
+    assert slot_index(c, "C4") in vision.hand_cells(c, [hand])
+    assert slot_index(c, "A1") not in vision.hand_cells(c, [hand])
 
 
 def test_hand_avoid():

@@ -1,7 +1,7 @@
 """카메라 영상 분석 (OpenCV + MediaPipe).
 
 검수 부스: 라벨(QR/바코드), 캡 색, 채혈량
-접수대:    칸에 튜브가 있는지, 라벨 미리 읽기(응급 확인), 손 감지
+접수대:    6×4 홀판 칸마다 튜브가 있는지, 위에서 본 캡 색, 라벨 미리 읽기(응급 확인), 손 감지
 화면 오버레이 글자는 OpenCV 한글 문제 때문에 영어로 표시합니다.
 """
 
@@ -10,7 +10,7 @@ from collections import Counter
 import cv2
 import numpy as np
 
-from config import ROOT
+from config import ROOT, n_slots, neighbors, pickable, slot_name
 from labels import order_from_code
 
 HAND_MODEL = ROOT / "hand_landmarker.task"
@@ -20,6 +20,7 @@ RED = (68, 68, 239)
 AMBER = (11, 158, 245)
 WHITE = (255, 255, 255)
 TYPE_BGR = {"EDTA": (80, 190, 40), "SST": (40, 200, 240), "CIT": (230, 130, 60)}
+TYPE_EN = {"EDTA": "GREEN", "SST": "YELLOW", "CIT": "BLUE"}
 
 _qr = cv2.QRCodeDetector()
 _bar = cv2.barcode.BarcodeDetector()
@@ -72,26 +73,41 @@ def read_code(img, thorough=True):
 
 # ── 캡 색 ─────────────────────────────────────────────
 
-def cap_type(img, cfg):
-    hsv = cv2.cvtColor(crop(img, cfg["roi_cap"]), cv2.COLOR_BGR2HSV)
+def color_of(region, ranges, min_ratio):
+    """영역에서 가장 많이 보이는 캡 색. 반환: (종류 또는 None, 색별 비율)"""
+    hsv = cv2.cvtColor(region, cv2.COLOR_BGR2HSV)
     ratios = {}
-    for name, (lo, hi) in cfg["hsv"].items():
+    for name, (lo, hi) in ranges.items():
         mask = cv2.inRange(hsv, np.array(lo), np.array(hi))
         ratios[name] = float(mask.mean() / 255)
     best = max(ratios, key=ratios.get)
-    return (best if ratios[best] >= cfg["cap_min_ratio"] else None), ratios
+    return (best if ratios[best] >= min_ratio else None), ratios
 
 
-def learn_cap(img, cfg, name):
-    """부스에 해당 색 캡 튜브를 들고 있는 상태에서 HSV 범위를 자동으로 잡습니다."""
-    region = crop(img, cfg["roi_cap"])
+def cap_type(img, cfg):
+    return color_of(crop(img, cfg["roi_cap"]), cfg["hsv"], cfg["cap_min_ratio"])
+
+
+def _learn(region, ranges, name):
     h, w = region.shape[:2]
     center = region[h // 5:h - h // 5, w // 5:w - w // 5]
     hsv = cv2.cvtColor(center, cv2.COLOR_BGR2HSV).reshape(-1, 3)
     hue, sat, val = (int(np.median(hsv[:, i])) for i in range(3))
-    cfg["hsv"][name] = [[max(0, hue - 10), max(30, sat - 70), max(30, val - 80)],
-                        [min(179, hue + 10), 255, 255]]
+    ranges[name] = [[max(0, hue - 10), max(30, sat - 70), max(30, val - 80)],
+                    [min(179, hue + 10), 255, 255]]
     return hue, sat, val
+
+
+def learn_cap(img, cfg, name):
+    """부스에 해당 색 캡 튜브를 들고 있는 상태에서 HSV 범위를 자동으로 잡습니다."""
+    return _learn(crop(img, cfg["roi_cap"]), cfg["hsv"], name)
+
+
+def learn_rack_cap(img, cfg, name, index=0):
+    """접수대 index번 칸(기본 A1)에 해당 색 튜브를 꽂은 상태에서 위에서 본 캡 색을 학습합니다."""
+    if not cfg.get("rack_hsv"):
+        cfg["rack_hsv"] = {k: [list(lo), list(hi)] for k, (lo, hi) in cfg["hsv"].items()}
+    return _learn(_cell(warp_rack(img, cfg), cfg, index), cfg["rack_hsv"], name)
 
 
 # ── 채혈량 ────────────────────────────────────────────
@@ -145,7 +161,7 @@ def draw_booth(img, cfg, result):
     cap = result.get("cap_type")
     color = TYPE_BGR.get(cap, RED)
     cv2.rectangle(out, (x, y), (x + w, y + h), color, 3)
-    name = {"EDTA": "GREEN", "SST": "YELLOW", "CIT": "BLUE"}.get(cap, "?")
+    name = TYPE_EN.get(cap, "?")
     _tag(out, f"CAP {name}", (x, y - 8), color)
 
     x, y, w, h = cfg["roi_label"]
@@ -168,20 +184,91 @@ def draw_booth(img, cfg, result):
     return out
 
 
-# ── 접수대 ────────────────────────────────────────────
+# ── 접수대 (6×4 홀판) ─────────────────────────────────
+# 네 모서리 칸(A1, A6, D6, D1)에 꽂은 튜브의 캡 중심을 찍으면 원근 보정으로 격자를 계산합니다.
+# 캡은 홀판보다 약 10cm 위라서 구멍이 아니라 캡 높이 기준으로 잡아야 칸이 맞습니다.
+# 격자 좌표: A1 구멍 중심 = (0, 0), 오른쪽으로 번호(열), 아래로 줄. 칸 하나 = 1 × 1.
 
-def slot_rects(cfg):
-    x, y, w, h = cfg["roi_rack"]
-    n = cfg["in_slots"]
-    return [[x + w * i // n, y, w // n, h] for i in range(n)]
+CELL_PX = 64   # 원근 보정한 영상에서 칸 하나의 크기
+
+
+def _grid_pts(cfg):
+    c, r = cfg["in_cols"] - 1, cfg["in_rows"] - 1
+    return np.float32([[0, 0], [c, 0], [c, r], [0, r]])
+
+
+def rack_homography(cfg):
+    """격자 좌표 → 영상 픽셀 변환 행렬"""
+    return cv2.getPerspectiveTransform(_grid_pts(cfg), np.float32(cfg["rack_corners"]))
+
+
+def _to_img(H, pts):
+    return cv2.perspectiveTransform(np.float32(pts).reshape(-1, 1, 2), H).reshape(-1, 2)
+
+
+def cell_quads(cfg):
+    """칸마다 영상에서의 네 꼭짓점 (그리기·라벨 읽기용)"""
+    H = rack_homography(cfg)
+    quads = []
+    for i in range(n_slots(cfg)):
+        r, c = divmod(i, cfg["in_cols"])
+        corners = [[c - .5, r - .5], [c + .5, r - .5], [c + .5, r + .5], [c - .5, r + .5]]
+        quads.append(_to_img(H, corners).astype(np.int32))
+    return quads
+
+
+def cell_bbox(cfg, index, pad=0.3):
+    """칸을 감싸는 사각형 [x, y, w, h] (pad: 칸 크기 대비 여유, 옆에서 본 라벨이 칸 밖으로 나오므로)"""
+    q = cell_quads(cfg)[index]
+    x, y, w, h = cv2.boundingRect(q)
+    return [int(x - w * pad), int(y - h * pad), int(w * (1 + 2 * pad)), int(h * (1 + 2 * pad))]
+
+
+def warp_rack(img, cfg, cell=CELL_PX):
+    """홀판을 위에서 똑바로 본 것처럼 펴기(버드아이). 칸 하나가 cell × cell."""
+    dst = (_grid_pts(cfg) + 0.5) * cell
+    M = cv2.getPerspectiveTransform(np.float32(cfg["rack_corners"]), np.float32(dst))
+    return cv2.warpPerspective(img, M, (cfg["in_cols"] * cell, cfg["in_rows"] * cell))
+
+
+def _cell(warped, cfg, index, shrink=0.2):
+    """보정 영상에서 칸 가운데 부분 (구멍 테두리·이웃 튜브 제외)"""
+    r, c = divmod(index, cfg["in_cols"])
+    m = int(CELL_PX * shrink)
+    return warped[r * CELL_PX + m:(r + 1) * CELL_PX - m, c * CELL_PX + m:(c + 1) * CELL_PX - m]
 
 
 def occupancy(img, ref, cfg):
+    """칸마다 튜브가 있는지: 빈 접수대 기준 영상과 밝기 차이"""
+    n = n_slots(cfg)
     if ref is None or ref.shape != img.shape:
-        return [False] * cfg["in_slots"]
-    gray, ref_gray = (cv2.cvtColor(i, cv2.COLOR_BGR2GRAY) for i in (img, ref))
+        return [False] * n
+    gray, ref_gray = (cv2.cvtColor(warp_rack(i, cfg), cv2.COLOR_BGR2GRAY) for i in (img, ref))
     diff = cv2.GaussianBlur(cv2.absdiff(gray, ref_gray), (9, 9), 0)
-    return [float(crop(diff, r).mean()) > cfg["slot_diff_thr"] for r in slot_rects(cfg)]
+    return [float(_cell(diff, cfg, i).mean()) > cfg["slot_diff_thr"] for i in range(n)]
+
+
+def rack_caps(img, cfg):
+    """칸마다 위에서 본 캡 색 (EDTA/SST/CIT 또는 None)"""
+    warped = warp_rack(img, cfg)
+    ranges = cfg.get("rack_hsv") or cfg["hsv"]
+    return [color_of(_cell(warped, cfg, i), ranges, cfg["cap_min_ratio"])[0] for i in range(n_slots(cfg))]
+
+
+def hand_cells(cfg, hands, margin=0.3):
+    """손 랜드마크가 걸친 칸과 그 둘레 칸들 (팔이 지나가는 길 확보)"""
+    if not hands:
+        return set()
+    Hinv = np.linalg.inv(rack_homography(cfg))
+    rows, cols = cfg["in_rows"], cfg["in_cols"]
+    cells = set()
+    for hand in hands:
+        for u, v in _to_img(Hinv, hand):
+            if -0.5 - margin <= u <= cols - 0.5 + margin and -0.5 - margin <= v <= rows - 0.5 + margin:
+                c = min(cols - 1, max(0, round(u)))
+                r = min(rows - 1, max(0, round(v)))
+                cells |= neighbors(cfg, r * cols + c)
+    return cells
 
 
 class HandDetector:
@@ -206,38 +293,87 @@ class HandDetector:
 
 
 def draw_reception(img, cfg, slots, hands, blocked):
-    """slots: [{"occupied", "code", "stat", "busy"}], blocked: 손 때문에 피하는 칸 번호"""
+    """slots: [{"occupied", "cap", "code", "stat", "busy"}], blocked: 손 때문에 피하는 칸 번호"""
     out = img.copy()
-    for i, (rect, s) in enumerate(zip(slot_rects(cfg), slots)):
-        x, y, w, h = rect
-        if i in blocked:
-            color, text = RED, "HAND - AVOID"
+    for i, (quad, s) in enumerate(zip(cell_quads(cfg), slots)):
+        name = slot_name(cfg, i)
+        if i in blocked and s["occupied"]:
+            color, text = RED, "HAND"
         elif s["busy"]:
-            color, text = AMBER, "PICKING"
+            color, text = AMBER, "PICK"
         elif not s["occupied"]:
-            color, text = (180, 180, 180), "EMPTY"
+            cv2.polylines(out, [quad], True, (170, 170, 170), 1, cv2.LINE_AA)
+            continue
         elif s["stat"]:
-            color, text = RED, f"STAT #{s['code']}"
+            color, text = RED, "STAT"
         else:
-            color, text = MINT, f"#{s['code']}" if s["code"] else "TUBE"
-        cv2.rectangle(out, (x + 4, y), (x + w - 4, y + h), color, 3)
-        _tag(out, f"{i + 1}  {text}", (x + 8, y - 8), color)
+            color = TYPE_BGR.get(s.get("cap"), MINT)
+            text = TYPE_EN.get(s.get("cap"), "TUBE")
+        if not pickable(cfg, i):
+            text += " (X)"            # 그리퍼가 못 들어가는 칸
+        cv2.polylines(out, [quad], True, color, 3, cv2.LINE_AA)
+        x, y = quad[0]
+        _tag(out, f"{name} {text}", (int(x) + 4, int(y) + 18), color, scale=0.5, thick=1)
     for hand in hands:
         for p in hand:
             cv2.circle(out, p, 4, RED, -1)
         xs, ys = zip(*hand)
         cv2.rectangle(out, (min(xs) - 10, min(ys) - 10), (max(xs) + 10, max(ys) + 10), RED, 2)
-    if blocked:
-        names = ", ".join(str(i + 1) for i in sorted(blocked))
+    if blocked and hands:
+        names = ", ".join(slot_name(cfg, i) for i in sorted(blocked))
         cv2.rectangle(out, (0, 0), (out.shape[1], 54), RED, -1)
-        cv2.putText(out, f"HAND DETECTED - AVOIDING SLOT {names}", (18, 38),
-                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, WHITE, 2, cv2.LINE_AA)
+        cv2.putText(out, f"HAND - AVOIDING {names}", (18, 38),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, WHITE, 2, cv2.LINE_AA)
     return out
 
 
-def _tag(img, text, org, color):
-    font, thick = cv2.FONT_HERSHEY_SIMPLEX, 2
-    scale = max(0.8, img.shape[1] / 1100)   # 대시보드에서 작게 보여도 읽히도록
+def draw_birdeye(img, cfg, slots, blocked, poses=None, cell=140):
+    """위에서 본 홀판(버드아이) + 칸 이름·캡 색·로봇 좌표.
+    poses: 칸별 로봇 좌표 [x, y, z, ...] 또는 None (티칭 전)"""
+    out = warp_rack(img, cfg, cell)
+    out = cv2.addWeighted(out, 0.75, np.full_like(out, 255), 0.25, 0)   # 글자가 잘 보이게 살짝 밝게
+    rows, cols = cfg["in_rows"], cfg["in_cols"]
+    for i, s in enumerate(slots):
+        r, c = divmod(i, cols)
+        x0, y0 = c * cell, r * cell
+        name = slot_name(cfg, i)
+        if i in blocked and s["occupied"]:
+            color, text = RED, "HAND"
+        elif s["busy"]:
+            color, text = AMBER, "PICK"
+        elif not s["occupied"]:
+            color, text = None, ""
+        elif s["stat"]:
+            color, text = RED, "STAT"
+        else:
+            color = TYPE_BGR.get(s.get("cap"), MINT)
+            text = TYPE_EN.get(s.get("cap"), "TUBE")
+        if color:
+            cv2.rectangle(out, (x0 + 3, y0 + 3), (x0 + cell - 3, y0 + cell - 3), color, 4)
+        if not pickable(cfg, i):
+            cv2.line(out, (x0 + cell - 22, y0 + 8), (x0 + cell - 8, y0 + 22), (150, 150, 150), 2, cv2.LINE_AA)
+            cv2.line(out, (x0 + cell - 8, y0 + 8), (x0 + cell - 22, y0 + 22), (150, 150, 150), 2, cv2.LINE_AA)
+        cv2.putText(out, name, (x0 + 8, y0 + 24), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (40, 40, 40), 2, cv2.LINE_AA)
+        if text:
+            _tag(out, text, (x0 + 10, y0 + cell - 14), color, scale=0.5, thick=1)
+        pose = poses[i] if poses else None
+        if pose and s["occupied"]:
+            cv2.putText(out, f"{pose[0]:.0f},{pose[1]:.0f}", (x0 + 8, y0 + 46),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (60, 60, 60), 1, cv2.LINE_AA)
+    for k in range(1, cols):
+        cv2.line(out, (k * cell, 0), (k * cell, rows * cell), (200, 200, 200), 1)
+    for k in range(1, rows):
+        cv2.line(out, (0, k * cell), (cols * cell, k * cell), (200, 200, 200), 1)
+    if blocked and any(slots[i]["occupied"] for i in blocked):
+        names = ", ".join(slot_name(cfg, i) for i in sorted(blocked))
+        cv2.rectangle(out, (0, 0), (out.shape[1], 34), RED, -1)
+        cv2.putText(out, f"HAND - AVOIDING {names}", (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, WHITE, 2, cv2.LINE_AA)
+    return out
+
+
+def _tag(img, text, org, color, scale=None, thick=2):
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = scale or max(0.8, img.shape[1] / 1100)   # 대시보드에서 작게 보여도 읽히도록
     (tw, th), _ = cv2.getTextSize(text, font, scale, thick)
     x, y = max(0, org[0]), max(th + 6, org[1])
     cv2.rectangle(img, (x - 4, y - th - 6), (x + tw + 4, y + 6), color, -1)

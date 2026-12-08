@@ -17,7 +17,8 @@ from PyQt6.QtGui import QImage
 
 import lis
 import vision
-from config import (OPTIONAL_POINTS, POINTS, ROOT, TUBE_NAME, TUBE_TYPES, load_config, load_points, offset, out_pose,
+from config import (OPTIONAL_POINTS, POINTS, ROOT, TUBE_NAME, TUBE_TYPES, load_config, load_points, n_slots, offset,
+                    out_pose, pickable, slot_name,
                     save_config, save_points, slot_pose)
 from rules import REASON_CODE, judge, next_slot
 from robot_link import RobotError
@@ -66,15 +67,15 @@ class Station:
         ref_file = ROOT / "empty_rack.png"
         if ref_file.exists():
             self.empty_ref = vision.imread(ref_file)
-        self.slots = [self._blank_slot() for _ in range(self.cfg["in_slots"])]
+        self.slots = [self._blank_slot() for _ in range(n_slots(self.cfg))]
         self.hands = 0
-        self.slot_hand_time = [0.0] * self.cfg["in_slots"]   # 칸별로 손이 마지막으로 보인 시각
+        self.slot_hand_time = [0.0] * n_slots(self.cfg)   # 칸별로 손이 마지막으로 보인 시각
         self.review = []                 # 사람 확인 대기 (반려 판정 튜브)
         self.stat_waiting = False        # 응급 전달 칸에 튜브가 놓여 있음
 
     @staticmethod
     def _blank_slot():
-        return {"occupied": False, "code": None, "stat": False, "since": None, "busy": False, "done": False}
+        return {"occupied": False, "cap": None, "code": None, "stat": False, "since": None, "busy": False, "done": False}
 
     def blocked(self):
         """손이 있거나 방금까지 있었던 칸 번호들. 로봇은 이 칸만 피하고 다른 칸은 계속 작업."""
@@ -82,6 +83,13 @@ class Station:
             return set()
         now = time.time()
         return {i for i, t in enumerate(self.slot_hand_time) if now - t < self.cfg["hand_clear_sec"]}
+
+    def slot_pose(self, i):
+        """i번 칸 로봇 좌표. 티칭이 덜 됐으면 None."""
+        try:
+            return slot_pose(self.points, self.cfg, i)
+        except KeyError:
+            return None
 
     def missing_points(self):
         return [label for name, label in POINTS if name not in self.points and name not in OPTIONAL_POINTS]
@@ -97,7 +105,7 @@ class CameraWorker(QThread):
         super().__init__()
         self.station, self.role = station, role
         self.running = True
-        self.counts = [0] * station.cfg["in_slots"]   # 점유 상태 디바운스
+        self.counts = [0] * n_slots(station.cfg)   # 점유 상태 디바운스
         self.hand_detector = None
         self.init_error = None
         if role == "reception":
@@ -139,8 +147,13 @@ class CameraWorker(QThread):
             tick += 1
             with self.station.lock:
                 self.station.frames[self.role] = img
-            shown = self._booth(img) if self.role == "booth" else self._reception(img, tick)
-            self.frame.emit(self.role, to_qimage(shown))
+            if self.role == "booth":
+                self.frame.emit("booth", to_qimage(self._booth(img)))
+            else:
+                # 대시보드: 위에서 본 홀판(버드아이) / 비전 보정 탭: 원본 카메라 + 격자 (꼭짓점 맞출 때)
+                top, raw = self._reception(img, tick)
+                self.frame.emit("reception", to_qimage(top if self.station.cfg.get("rack_birdeye", True) else raw))
+                self.frame.emit("reception_raw", to_qimage(raw))
         if cap:
             cap.release()
 
@@ -155,19 +168,15 @@ class CameraWorker(QThread):
     def _reception(self, img, tick):
         st, cfg = self.station, self.station.cfg
         occupied = vision.occupancy(img, st.empty_ref, cfg)
+        caps = vision.rack_caps(img, cfg)
         hands = self.hand_detector.detect(img) if (self.hand_detector and cfg["hand_check"]) else []
-        rects = vision.slot_rects(cfg)
         orders = None
         now = time.time()
         with st.lock:
             st.hands = len(hands)
-            # 손 랜드마크가 들어간 칸 + 양옆 칸을 막음 (팔이 지나가는 길 확보)
-            for hand in hands:
-                for i, (x, y, w, h) in enumerate(rects):
-                    if any(x - 30 <= px <= x + w + 30 and y - 60 <= py <= y + h + 30 for px, py in hand):
-                        for j in (i - 1, i, i + 1):
-                            if 0 <= j < len(st.slot_hand_time):
-                                st.slot_hand_time[j] = now
+            # 손 랜드마크가 들어간 칸 + 둘레 8칸을 막음 (팔이 지나가는 길 확보)
+            for j in vision.hand_cells(cfg, hands):
+                st.slot_hand_time[j] = now
             for i, slot in enumerate(st.slots):
                 # 5프레임 연속으로 같은 상태여야 바뀜 (깜빡임 방지)
                 self.counts[i] = self.counts[i] + 1 if occupied[i] != slot["occupied"] else 0
@@ -177,16 +186,20 @@ class CameraWorker(QThread):
                     if occupied[i]:
                         st.slots[i].update(occupied=True, since=time.time())
                 slot = st.slots[i]
+                if slot["occupied"] and caps[i] and not slot["busy"]:
+                    slot["cap"] = caps[i]
                 # 라벨 미리 읽기는 프레임마다 한 칸씩 번갈아 (손 감지가 느려지지 않게)
                 if slot["occupied"] and not slot["code"] and tick % len(st.slots) == i and not hands:
-                    code = vision.read_code(vision.crop(img, rects[i]))
+                    code = vision.read_code(vision.crop(img, vision.cell_bbox(cfg, i)), thorough=False)
                     if code:
                         orders = orders or lis.load_orders()
                         slot["code"] = code
                         slot["stat"] = orders.get(code, {}).get("stat") == "1"
             slots = [dict(s) for s in st.slots]
             blocked = st.blocked()
-        return vision.draw_reception(img, cfg, slots, hands, blocked)
+        poses = [st.slot_pose(i) for i in range(len(slots))]
+        return (vision.draw_birdeye(img, cfg, slots, blocked, poses),
+                vision.draw_reception(img, cfg, slots, hands, blocked))
 
 
 # ── 자동 운전 ─────────────────────────────────────────
@@ -261,7 +274,8 @@ class Controller(QThread):
             st = self.station
             with st.lock:
                 blocked = st.blocked()
-                waiting = {i: s for i, s in enumerate(st.slots) if s["occupied"] and not s["done"] and not s["busy"]}
+                waiting = {i: s for i, s in enumerate(st.slots)
+                           if s["occupied"] and not s["done"] and not s["busy"] and pickable(st.cfg, i)}
             # 손이 있는 칸만 빼고 나머지 칸은 계속 작업 (전부 막혔을 때만 대기)
             ready = {i: s for i, s in waiting.items() if i not in blocked}
             hold = bool(waiting) and not ready
@@ -309,7 +323,7 @@ class Controller(QThread):
         with st.lock:
             st.slots[i]["busy"] = True
             info = dict(st.slots[i])
-        tag = f"{i + 1}번 칸" + (" [응급]" if info["stat"] else "")
+        tag = f"{slot_name(cfg, i)} 칸" + (" [응급]" if info["stat"] else "")
         self.log.emit(f"{tag} 처리 시작", "warn" if info["stat"] else "info")
         if info["stat"]:
             speak("응급 검체, 우선 처리합니다")
@@ -384,10 +398,10 @@ class Controller(QThread):
         warned = False
         while i in self.station.blocked():
             if not warned:
-                self.log.emit(f"{i + 1}번 칸 손 감지, 위에서 대기", "warn")
+                self.log.emit(f"{slot_name(self.station.cfg, i)} 칸 손 감지, 위에서 대기", "warn")
                 warned = True
             if time.time() > deadline:
-                self.log.emit(f"{i + 1}번 칸은 나중에 처리하고 다른 칸부터", "warn")
+                self.log.emit(f"{slot_name(self.station.cfg, i)} 칸은 나중에 처리하고 다른 칸부터", "warn")
                 raise SlotSkipped()
             time.sleep(0.2)
 
@@ -543,7 +557,9 @@ class Controller(QThread):
         self.link.jog(0, 0, 50)
 
     def test_slot(self, i):
-        self.go_point(slot_pose(self.station.points, self.station.cfg, i))
+        pose = slot_pose(self.station.points, self.station.cfg, i)
+        self.log.emit(f"{slot_name(self.station.cfg, i)} 칸 좌표: x={pose[0]:.1f}, y={pose[1]:.1f}, z={pose[2]:.1f}", "info")
+        self.go_point(pose)
 
     def test_out(self, tube_type, col):
         self.go_point(out_pose(self.station.points, self.station.cfg, tube_type, col))
@@ -572,7 +588,7 @@ class Controller(QThread):
         self.link.movel(above, cfg["vel"], cfg["acc"])
 
     def calibrate_cap(self):
-        """접수대 1번 칸의 정상 튜브로 캡 기준 높이 측정"""
+        """접수대 A1 칸의 정상 튜브로 캡 기준 높이 측정"""
         cfg = self.station.cfg
         grip_pose = slot_pose(self.station.points, cfg, 0)
         self.link.movel(offset(grip_pose, cfg["lift_mm"]), cfg["vel"], cfg["acc"])

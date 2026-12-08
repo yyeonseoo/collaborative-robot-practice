@@ -32,7 +32,11 @@ DEFAULTS = {
     "approach_vel": 20, "approach_acc": 20,
 
     # 접수대 / 분류 거치대
-    "in_slots": 3,                 # 홀판 한 줄 6구멍 중 1·3·5번 (구멍 간격이 좁아 한 칸씩 건너뜀)
+    # 접수대 홀판 격자 (칸 이름: 줄 A~D, 번호 1~6 → A1, B3 ...)
+    "in_rows": 4,                  # 줄 수 (재시작)
+    "in_cols": 6,                  # 한 줄 구멍 수 (재시작)
+    "in_col_step": 2,              # 로봇이 집는 구멍 간격: 2면 1·3·5번만 (구멍 간격이 좁아 그리퍼가 못 들어감), 1이면 전부
+    "in_row_step": 1,              # 줄 간격: 2면 A·C 줄만
     "out_cols": 4,                 # 튜브 종류 하나에 쓰는 칸 수
     "out_layout": "rows",          # rows: 줄마다 종류 하나(3줄) / line: 한 줄을 EDTA·SST·CIT 구간으로 나눔
     "lift_mm": 90,                 # 튜브를 거치대에서 뽑아 올리는 높이
@@ -65,8 +69,10 @@ DEFAULTS = {
     "cap_min_ratio": 0.15,         # ROI 중 해당 색 비율이 이 이상이어야 인정
     "liquid_hsv": [[[0, 90, 40], [10, 255, 255]], [[165, 90, 40], [179, 255, 255]]],
 
-    # 접수대 카메라: 거치대 전체 영역 [x, y, w, h] → 칸 수만큼 가로로 등분
-    "roi_rack": [120, 180, 1040, 440],
+    # 접수대 카메라: 네 모서리 칸(A1, A6, D6, D1)에 꽂은 튜브의 캡 중심 → 캡 높이 기준으로 원근 보정해 격자로 나눔
+    "rack_corners": [[160, 200], [1120, 200], [1120, 600], [160, 600]],
+    "rack_birdeye": True,          # 대시보드 접수대 화면을 위에서 본 홀판으로 표시
+    "rack_hsv": None,              # 위에서 본 캡 색 HSV 범위 (None이면 "hsv" 사용, 비전 탭 접수대 화면에서 학습)
     "slot_diff_thr": 18,           # 빈 접수대 기준 영상과의 평균 밝기 차
     "hand_check": True,
     "hand_clear_sec": 1.0,         # 손이 사라진 뒤 이 시간 지나야 로봇 출발
@@ -75,8 +81,9 @@ DEFAULTS = {
 # 현장에서 티칭할 위치 (UI 티칭 탭 순서)
 POINTS = [
     ("HOME", "대기 위치"),
-    ("IN_1", "접수 첫 칸"),
-    ("IN_LAST", "접수 마지막 칸"),
+    ("IN_1", "접수 A1 칸"),
+    ("IN_ROW_END", "접수 A줄 끝 칸 (A6)"),
+    ("IN_COL_END", "접수 마지막 줄 첫 칸 (D1)"),
     ("BOOTH", "검수 부스"),
     ("OUT_FIRST", "랙 초록 줄 첫 칸"),
     ("OUT_ROW_END", "랙 초록 줄 끝 칸"),
@@ -117,11 +124,58 @@ def lerp(a, b, t):
     return [p + (q - p) * t for p, q in zip(a, b)]
 
 
+def grid_pose(origin, row_end, col_end, rows, cols, row, col):
+    """세 모서리(첫 칸, 첫 줄 끝 칸, 마지막 줄 첫 칸)로 격자 칸 자세를 계산.
+    위치(x, y, z)만 보간하고 자세(rx, ry, rz)는 첫 칸과 같게 둠."""
+    pose = list(origin)
+    for axis in range(3):
+        step_col = (row_end[axis] - origin[axis]) / (cols - 1) if cols > 1 else 0
+        step_row = (col_end[axis] - origin[axis]) / (rows - 1) if rows > 1 else 0
+        pose[axis] = origin[axis] + step_col * col + step_row * row
+    return pose
+
+
+def n_slots(cfg):
+    return cfg["in_rows"] * cfg["in_cols"]
+
+
+def slot_rc(cfg, index):
+    """칸 번호(0부터, A1 → A2 … → D6 순서) → (줄, 번호)"""
+    return divmod(index, cfg["in_cols"])
+
+
+def slot_name(cfg, index):
+    row, col = slot_rc(cfg, index)
+    return f"{chr(ord('A') + row)}{col + 1}"
+
+
+def slot_index(cfg, name):
+    """"B3" → 칸 번호"""
+    row, col = ord(name[0].upper()) - ord("A"), int(name[1:]) - 1
+    if not (0 <= row < cfg["in_rows"] and 0 <= col < cfg["in_cols"]):
+        raise ValueError(f"없는 칸: {name}")
+    return row * cfg["in_cols"] + col
+
+
+def pickable(cfg, index):
+    """로봇이 집을 수 있는 칸인지 (그리퍼가 이웃 튜브와 부딪히지 않도록 건너뛰는 칸 제외)"""
+    row, col = slot_rc(cfg, index)
+    return row % cfg.get("in_row_step", 1) == 0 and col % cfg.get("in_col_step", 1) == 0
+
+
+def neighbors(cfg, index):
+    """그 칸과 둘레 8칸 (손이 있을 때 함께 피하는 칸)"""
+    row, col = slot_rc(cfg, index)
+    return {r * cfg["in_cols"] + c
+            for r in range(row - 1, row + 2) for c in range(col - 1, col + 2)
+            if 0 <= r < cfg["in_rows"] and 0 <= c < cfg["in_cols"]}
+
+
 def slot_pose(points, cfg, index):
-    """접수대 index번(0부터) 칸의 잡는 자세: 첫 칸과 마지막 칸 사이를 등분."""
-    n = cfg["in_slots"]
-    t = index / (n - 1) if n > 1 else 0
-    return lerp(points["IN_1"]["x"], points["IN_LAST"]["x"], t)
+    """접수대 index번 칸의 잡는 자세: A1, A6, D1 세 곳 티칭으로 6×4 격자 계산."""
+    row, col = slot_rc(cfg, index)
+    return grid_pose(points["IN_1"]["x"], points["IN_ROW_END"]["x"], points["IN_COL_END"]["x"],
+                     cfg["in_rows"], cfg["in_cols"], row, col)
 
 
 def out_pose(points, cfg, tube_type, col):
@@ -138,14 +192,7 @@ def out_pose(points, cfg, tube_type, col):
         index = row * cfg["out_cols"] + col
         pose = lerp(origin, row_end, index / (total - 1) if total > 1 else 0)
         return pose[:3] + list(origin[3:])
-    rows, cols = len(TUBE_TYPES), cfg["out_cols"]
-    col_end = points["OUT_COL_END"]["x"]
-    pose = list(origin)
-    for axis in range(3):  # 위치(x, y, z)만 격자 보간, 자세(rx, ry, rz)는 첫 칸과 동일
-        step_col = (row_end[axis] - origin[axis]) / (cols - 1) if cols > 1 else 0
-        step_row = (col_end[axis] - origin[axis]) / (rows - 1) if rows > 1 else 0
-        pose[axis] = origin[axis] + step_col * col + step_row * row
-    return pose
+    return grid_pose(origin, row_end, points["OUT_COL_END"]["x"], len(TUBE_TYPES), cfg["out_cols"], row, col)
 
 
 def offset(pose, dz):
