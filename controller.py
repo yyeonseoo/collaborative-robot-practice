@@ -18,7 +18,7 @@ from PyQt6.QtGui import QImage
 import lis
 import vision
 from config import (OPTIONAL_POINTS, POINTS, ROOT, TUBE_NAME, TUBE_TYPES, load_config, load_points, n_slots, offset,
-                    out_pose, pickable, slot_name,
+                    out_pose, pickable, scan_angles, slot_name,
                     save_config, save_points, slot_pose)
 from rules import REASON_CODE, judge, next_slot
 from robot_link import RobotError
@@ -351,7 +351,7 @@ class Controller(QThread):
 
         self.step.emit(3)
         self.link.movej(P["BOOTH"]["j"], v, a)
-        obs = self.look()
+        obs = self.inspect_at_booth()
         obs["cap_z"] = cap_z
         orders = lis.load_orders()
         code = obs["code"] or info["code"]
@@ -414,12 +414,39 @@ class Controller(QThread):
         self.link.release()
         return z
 
-    def look(self):
+    def inspect_at_booth(self):
+        """부스에서 판독. 바코드가 안 보이면 손목을 돌려 가며 찾고, 찾은 각도에서 다시 판정.
+        끝나면 손목을 원래 각도로 되돌림 (돌린 채로 직선 이동하면 자세가 꼬일 수 있어서)."""
+        cfg = self.station.cfg
+        obs = self.look()
+        if obs["code"] or not cfg.get("scan_rotate"):
+            return obs
+        booth_j = self.station.points["BOOTH"]["j"]
+        self.log.emit("라벨이 안 보여 튜브를 돌려 가며 찾습니다", "info")
+        found = False
+        for angle in scan_angles(cfg):
+            j = list(booth_j)
+            j[5] = booth_j[5] + angle
+            self.link.movej(j, cfg["scan_vel"], cfg["scan_vel"])
+            if self.look(frames=cfg["scan_frames"], settle=0.3)["code"]:
+                full = self.look()               # 그 각도에서 캡 색·채혈량까지 다시 판정
+                if full["code"]:
+                    obs = full
+                    found = True
+                    self.log.emit(f"손목 {angle:+d}°에서 라벨 인식", "ok")
+                    break
+        if not found:
+            self.log.emit("좌우로 돌려도 라벨을 찾지 못함", "warn")
+        self.link.movej(booth_j, cfg["scan_vel"], cfg["scan_vel"])
+        return obs
+
+    def look(self, frames=None, settle=0.6):
         """부스에서 흔들림이 멈춘 뒤 찍힌 새 프레임만 모아 다수결 (이전 튜브 영상 사용 방지)"""
-        time.sleep(0.6)
+        frames = frames or self.station.cfg["booth_frames"]
+        time.sleep(settle)
         since, deadline = time.time(), time.time() + 5
         results, seen = [], set()
-        while len(results) < self.station.cfg["booth_frames"] and time.time() < deadline:
+        while len(results) < frames and time.time() < deadline:
             time.sleep(0.05)
             with self.station.lock:
                 r = dict(self.station.booth)
@@ -577,7 +604,7 @@ class Controller(QThread):
         self.link.grip()
         self.link.movel(above, cfg["vel"], cfg["acc"])
         self.go_booth()
-        obs = self.look()
+        obs = self.inspect_at_booth()
         order = lis.load_orders().get(obs["code"]) if obs["code"] else None
         obs["cap_z"] = None
         dest, reason, detail = judge(obs, order, dict(cfg, cap_check=False))

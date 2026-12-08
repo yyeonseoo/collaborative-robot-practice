@@ -3,7 +3,7 @@
 키 컬러는 청록 하나. 빨강은 사람 확인이 필요한 상태에만, 튜브 색(초록·노랑·파랑)은 튜브를 표시할 때만 씁니다.
 """
 
-from PyQt6.QtCore import QRectF, Qt, QTimer
+from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -139,7 +139,8 @@ class KpiCard(Card):
 
 
 class VideoView(QLabel):
-    """비율을 유지하며 카메라 영상을 표시"""
+    """비율을 유지하며 카메라 영상을 표시. 클릭하면 원본 영상 좌표로 clicked 신호."""
+    clicked = pyqtSignal(int, int)
 
     def __init__(self, placeholder):
         super().__init__(placeholder)
@@ -156,6 +157,16 @@ class VideoView(QLabel):
     def resizeEvent(self, event):
         self._rescale()
         super().resizeEvent(event)
+
+    def mousePressEvent(self, event):
+        pix = self.pixmap()
+        if self._pix is None or pix is None or pix.isNull():
+            return
+        # 가운데 정렬로 비율 유지해 줄인 그림 → 원본 영상 픽셀 좌표로 환산
+        ox, oy = (self.width() - pix.width()) / 2, (self.height() - pix.height()) / 2
+        x, y = event.position().x() - ox, event.position().y() - oy
+        if 0 <= x < pix.width() and 0 <= y < pix.height():
+            self.clicked.emit(int(x * self._pix.width() / pix.width()), int(y * self._pix.height() / pix.height()))
 
     def _rescale(self):
         if self._pix is not None:

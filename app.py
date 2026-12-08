@@ -430,7 +430,8 @@ class MainWindow(QMainWindow):
         grid.addWidget(cams, 0, 1)
 
         opts = Card("설정")
-        for key, text in (("hand_check", "손 감지"), ("cap_check", "캡 검사"), ("speech", "음성 안내")):
+        for key, text in (("hand_check", "손 감지"), ("cap_check", "캡 검사"), ("scan_rotate", "라벨 찾아 회전"),
+                          ("speech", "음성 안내")):
             box = QCheckBox(text)
             box.setChecked(bool(self.cfg[key]))
             box.toggled.connect(lambda on, key=key: self.set_cfg(key, on))
@@ -547,8 +548,11 @@ class MainWindow(QMainWindow):
         live = Card("화면")
         seg = QHBoxLayout()
         group = QButtonGroup(self)
+        self.vision_seg = []
         for role, text in (("booth", "검수 부스"), ("reception", "접수대")):
             b = button(text, "seg")
+            b.setProperty("role", role)
+            self.vision_seg.append(b)
             b.setCheckable(True)
             b.setChecked(role == "booth")
             b.clicked.connect(lambda _, role=role: setattr(self, "vision_role", role))
@@ -557,6 +561,7 @@ class MainWindow(QMainWindow):
         seg.addStretch()
         live.body.addLayout(seg)
         self.vision_view = live.add(VideoView("카메라 연결 중"), 1)
+        self.vision_view.clicked.connect(self.on_vision_click)
         self.vision_view.setMinimumHeight(360)
         self.vision_readout = live.add(label("", "muted", wrap=True))
         row.addWidget(live, 3)
@@ -579,14 +584,21 @@ class MainWindow(QMainWindow):
         form = QGridLayout()
         form.setVerticalSpacing(8)
         last_row, last_col = chr(ord("A") + self.cfg["in_rows"] - 1), self.cfg["in_cols"]
-        names = ("A1", f"A{last_col}", f"{last_row}{last_col}", f"{last_row}1")
-        for r, name in enumerate(names):
+        self.corner_names = ("A1", f"A{last_col}", f"{last_row}{last_col}", f"{last_row}1")
+        self.corner_spins = []
+        for r, name in enumerate(self.corner_names):
             form.addWidget(label(f"{name} 칸 캡 중심"), r, 0)
+            pair = []
             for idx in range(2):
                 s = spin(0, 4000, self.cfg["rack_corners"][r][idx], 72)
                 s.valueChanged.connect(lambda val, r=r, idx=idx: self.set_corner(r, idx, val))
                 form.addWidget(s, r, idx + 1)
+                pair.append(s)
+            self.corner_spins.append(pair)
         corners.body.addLayout(form)
+        self.corner_clicks = []
+        self.corner_hint = corners.add(label("", "muted", wrap=True))
+        corners.add(button("화면 클릭으로 맞추기", "primary", self.start_corner_pick))
         side.addWidget(corners)
 
         learn = Card("기준 저장")
@@ -832,6 +844,33 @@ class MainWindow(QMainWindow):
         save_config(self.cfg)
         where = "접수대 A1 칸" if role == "reception" else "검수 부스"
         self.toast.show_message(f"{COLOR_NAME[tube_type]} 저장 ({where})", "ok", 3)
+
+    def start_corner_pick(self):
+        """네 모서리 칸에 튜브를 꽂은 뒤, 접수대 화면에서 캡 중심을 차례로 클릭"""
+        self.vision_role = "reception"
+        for b in self.vision_seg:
+            b.setChecked(b.property("role") == "reception")
+        self.corner_clicks = []
+        self.corner_hint.setText(f"네 모서리 칸에 튜브를 꽂고, 화면에서 {self.corner_names[0]} 칸 캡 중심을 클릭하세요")
+
+    def on_vision_click(self, x, y):
+        if self.vision_role != "reception" or not self.corner_hint.text():
+            return
+        self.corner_clicks.append([x, y])
+        n = len(self.corner_clicks)
+        if n < 4:
+            self.corner_hint.setText(f"{', '.join(self.corner_names[:n])} 완료. 다음: {self.corner_names[n]} 칸 캡 중심 클릭")
+            return
+        for r, (cx, cy) in enumerate(self.corner_clicks):
+            for idx, v in enumerate((cx, cy)):
+                self.corner_spins[r][idx].blockSignals(True)
+                self.corner_spins[r][idx].setValue(v)
+                self.corner_spins[r][idx].blockSignals(False)
+        self.cfg["rack_corners"] = self.corner_clicks
+        save_config(self.cfg)
+        self.corner_clicks = []
+        self.corner_hint.setText("")
+        self.toast.show_message("꼭짓점 저장. 격자가 캡에 맞는지 확인하세요", "ok", 4)
 
     def set_corner(self, r, idx, value):
         self.cfg["rack_corners"][r][idx] = value

@@ -60,6 +60,13 @@ DEFAULTS = {
     "liquid_full_row": None,       # 가득 찬 튜브의 액면 위치 (ROI 안 y)
     "booth_frames": 5,             # 판정에 쓰는 프레임 수 (다수결)
 
+    # 라벨이 카메라 반대편을 보고 있을 때: 손목(6번 관절)을 돌려 가며 바코드를 찾음
+    "scan_rotate": True,
+    "scan_step_deg": 30,           # 한 번에 돌리는 각도
+    "scan_max_deg": 180,           # 좌우 최대 각도 (+30 … +180, 그다음 -30 … -180)
+    "scan_vel": 30,                # 회전 속도 (deg/s), 천천히
+    "scan_frames": 2,              # 각도마다 보는 프레임 수 (빨리 넘어가도록 적게)
+
     # 캡 색 HSV 범위 (OpenCV: H 0~179)
     "hsv": {
         "EDTA": [[40, 70, 50], [85, 255, 255]],      # 초록
@@ -193,6 +200,13 @@ def out_pose(points, cfg, tube_type, col):
         pose = lerp(origin, row_end, index / (total - 1) if total > 1 else 0)
         return pose[:3] + list(origin[3:])
     return grid_pose(origin, row_end, points["OUT_COL_END"]["x"], len(TUBE_TYPES), cfg["out_cols"], row, col)
+
+
+def scan_angles(cfg):
+    """라벨 찾기 회전 순서: +step … +max, 그다음 -step … -max"""
+    step, top = cfg["scan_step_deg"], cfg["scan_max_deg"]
+    right = list(range(step, top + 1, step))
+    return right + [-a for a in right]
 
 
 def offset(pose, dz):

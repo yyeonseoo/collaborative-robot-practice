@@ -5,7 +5,7 @@ import numpy as np
 
 import labels
 import vision
-from config import DEFAULTS, neighbors, out_pose, pickable, slot_index, slot_name, slot_pose
+from config import DEFAULTS, neighbors, out_pose, pickable, scan_angles, slot_index, slot_name, slot_pose
 from rules import judge, next_slot
 
 cfg = dict(DEFAULTS, cap_ref_z=150.0, fill_check=True)
@@ -61,6 +61,11 @@ def test_grid():
     assert out_pose(pts, line, "EDTA", 0)[:2] == [0, 600]
     assert out_pose(pts, line, "SST", 0)[0] == 40
     assert out_pose(pts, line, "CIT", 3)[0] == 110
+
+
+def test_scan_angles():
+    assert scan_angles(DEFAULTS) == [30, 60, 90, 120, 150, 180, -30, -60, -90, -120, -150, -180]
+    assert scan_angles(dict(DEFAULTS, scan_step_deg=45, scan_max_deg=90)) == [45, 90, -45, -90]
 
 
 def test_codes():
